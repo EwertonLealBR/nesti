@@ -79,7 +79,8 @@ scripts/                     oauth.py (`nesti` CLI), nesti (host launcher), fetc
                              a service's optional `configure` step runs at enable with its .env, NESTI_PROJECT_PATH
                              and NESTI_PLUGIN_CONTEXT (other packages' skills); enable recreates, list flags stale;
                              `nesti /<name> settings|<value>|<KEY> <value>` shows/switches a native plugin's declared
-                             settings (one `args` for a plain skill package); secrets only via `-`
+                             settings (one `args` for a plain skill package); secrets only via `-`; a `model`
+                             setting takes an ID from Nesti's OpenRouter catalog (checked through nesti-orchestrator)
                              nesti_menu.py: argument-less host `nesti` on a TTY → Textual menu
                              (./.venv only, Python 3.9+, requirements-host.txt); every action re-runs scripts/nesti
                              nesti_update.py: host `nesti update [--check]` (Python 3.6+ stdlib) → ff-only to the latest

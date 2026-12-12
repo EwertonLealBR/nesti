@@ -3,12 +3,15 @@
 
 Runs on the host through ``scripts/nesti`` with Python 3.6+ and the standard
 library only; it never imports a Nesti container module and needs neither
-Redis nor the orchestrator. Sources come from the operator's Git (host SSH /
-credential helpers); service packages run through host Docker Compose.
+Redis nor the orchestrator, except to check a model setting against Nesti's
+catalog. Sources come from the operator's Git (host SSH / credential helpers);
+service packages run through host Docker Compose.
 
 Native manifests declare multiple ``settings`` with a ``key`` and optional
-``choices`` or ``secret: true``. Plain skill packages expose one inferred ``args``
-setting. Secret values are accepted only through ``-`` (hidden prompt or stdin).
+``choices``, ``secret: true`` or ``model: <provider>`` (an ID from Nesti's model
+catalog, ``nesti /provider models <provider>``). Plain skill packages expose one
+inferred ``args`` setting. Secret values are accepted only through ``-`` (hidden
+prompt or stdin).
 
 Storage below the Nesti root:
   .private/plugins/packages/<name>/<sha>/      installed sources, read-only by contract
@@ -71,6 +74,9 @@ RUNTIME_VERSION = 1
 CONTEXT_VERSION = 1
 NETWORK = "nesti-plugins"
 PROBE_IMAGE = "nesti-orchestrator:latest"
+ORCHESTRATOR = "nesti-orchestrator"
+MODEL_PROVIDERS = ("openrouter",)  # catalogs Nesti lists without a provider session
+CATALOG_TIMEOUT = 60
 CONTAINER_PACKAGES_DIR = "/orchestrator/plugins/packages"
 CONTAINER_SECRETS_DIR = "/orchestrator/plugins/secrets"
 EVENTS = ("github.pull_request.ready",)
@@ -503,14 +509,16 @@ def _load_manifest(root: str) -> Dict[str, Any]:
         _package_path(root, config["env_example"], "env_example")
     settings = data.get("settings", [])
     if not isinstance(settings, list) or (settings and compose is None) or any(
-            not isinstance(s, dict) or set(s) - {"key", "choices", "secret"} or not isinstance(s.get("key"), str)
+            not isinstance(s, dict) or set(s) - {"key", "choices", "secret", "model"} or not isinstance(s.get("key"), str)
             or not ENV_KEY_RE.match(s["key"]) or ("secret" in s and not isinstance(s["secret"], bool))
             or (s.get("secret") and "choices" in s) or ("choices" in s and (
                 not isinstance(s["choices"], list) or not s["choices"]
                 or any(not isinstance(c, str) or not SETTING_VALUE_RE.fullmatch(c) for c in s["choices"])))
+            or ("model" in s and (s["model"] not in MODEL_PROVIDERS or "choices" in s or "secret" in s))
             for s in settings) or len({s["key"] for s in settings}) != len(settings):
-        raise PluginError('settings must list distinct {"key": <env name>, "choices": [<values>]} or '
-                          '{"key": <env name>, "secret": true} entries and need a compose file')
+        raise PluginError('settings must list distinct {"key": <env name>, "choices": [<values>]}, '
+                          '{"key": <env name>, "secret": true} or {"key": <env name>, "model": <%s>} entries '
+                          'and need a compose file' % " | ".join('"%s"' % p for p in MODEL_PROVIDERS))
     skills, seen = data.get("skills", []), set()
     if not isinstance(skills, list):
         raise PluginError("skills must be a list")
@@ -765,6 +773,22 @@ class Docker(object):
         """Remove stopped containers; volumes stay (no -v)."""
         if names:
             self._check(["docker", "rm"] + names, "docker rm")
+
+    def model_ids(self, provider: str) -> "set[str]":
+        """IDs of Nesti's ``provider`` model catalog, read through the orchestrator's ``nesti /provider models``."""
+        command = "nesti /provider models %s" % provider
+        code, output = self.runner(["docker", "exec", ORCHESTRATOR, "nesti", "/provider", "models", provider, "--json"],
+                                   timeout=CATALOG_TIMEOUT)
+        if code:
+            raise PluginError("cannot read Nesti's %s model catalog: %s failed (exit %d; is %s running?): %s"
+                              % (provider, command, code, ORCHESTRATOR, output.strip()[-400:]))
+        try:
+            rows = json.loads(output)
+        except ValueError as exc:
+            raise PluginError("cannot read Nesti's %s model catalog: %s did not print JSON" % (provider, command)) from exc
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get("id"), str) for r in rows):
+            raise PluginError("cannot read Nesti's %s model catalog: %s printed unexpected rows" % (provider, command))
+        return {row["id"] for row in rows}
 
     def ensure_network(self) -> None:
         """Create the internal event network when missing."""
@@ -1205,8 +1229,8 @@ def cmd_enable(paths: Paths, docker: Docker, name: str) -> None:
 def _declared_settings(source_dir: str, info: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Manifest settings or main skill hint; only a unique description default is inferred."""
     if info["manifest"]:
-        return [{"name": s["key"], "choices": s.get("choices"), "secret": s.get("secret", False), "skill": None}
-                for s in info["manifest"].get("settings", [])]
+        return [{"name": s["key"], "choices": s.get("choices"), "secret": s.get("secret", False),
+                 "model": s.get("model"), "skill": None} for s in info["manifest"].get("settings", [])]
     main = next((s for s in info["skills"] if s["main"]), None)
     if main is None:
         return []
@@ -1221,7 +1245,8 @@ def _declared_settings(source_dir: str, info: Dict[str, Any]) -> List[Dict[str, 
     default = defaults[0] if description.count("(default)") == 1 and len(defaults) == 1 \
         and defaults[0] in choices and SETTING_VALUE_RE.fullmatch(defaults[0]) \
         and len(defaults[0]) <= MAX_ARGUMENT_CHARS else None
-    return [{"name": "args", "choices": choices or None, "secret": False, "skill": main["name"], "default": default}]
+    return [{"name": "args", "choices": choices or None, "secret": False, "model": None, "skill": main["name"],
+             "default": default}]
 
 
 def _setting_text(paths: Paths, name: str, info: Dict[str, Any], setting: Dict[str, Any]) -> str:
@@ -1246,12 +1271,14 @@ def _setting_text(paths: Paths, name: str, info: Dict[str, Any], setting: Dict[s
         raw = _read_env(os.path.join(paths.config(name), ".env")).get(setting["name"], "")
         value = ("set (secret)" if raw else "not set (secret)") if setting["secret"] else raw or "not set (plugin default)"
     choices = " (choices: %s)" % ", ".join(setting["choices"]) if setting["choices"] else ""
+    if setting["model"]:
+        choices = " (from Nesti's %s catalog: nesti /provider models %s)" % (setting["model"], setting["model"])
     return "%s = %s%s%s" % (label, value, default_note, choices)
 
 
 def _change_hint(name: str, settings: List[Dict[str, Any]], setting: Dict[str, Any]) -> str:
     return "nesti /%s %s%s" % (name, "" if len(settings) == 1 else setting["name"] + " ",
-                              "-" if setting["secret"] else "<value>")
+                              "-" if setting["secret"] else "<model id>" if setting["model"] else "<value>")
 
 
 def _print_settings(paths: Paths, name: str, info: Dict[str, Any], source_dir: str) -> None:
@@ -1334,6 +1361,9 @@ def cmd_set(paths: Paths, docker: Docker, name: str, value: str, key: Optional[s
         if not setting["choices"] and not SETTING_VALUE_RE.fullmatch(value):
             raise UsageError("%s must be 1 to 128 characters without whitespace, quotes, '#', '$', '\\' "
                              "or control characters" % setting["name"])
+        if setting["model"] and value not in docker.model_ids(setting["model"]):
+            raise UsageError("%s is not in Nesti's %s model catalog; list the IDs with: nesti /provider models %s"
+                             % (value, setting["model"], setting["model"]))
         if setting["skill"]:
             try:
                 _check_arguments({"args": value}, setting["name"])
@@ -1539,9 +1569,12 @@ def plugin_overview(paths: Paths) -> List[Dict[str, Any]]:
         try:
             source_dir = paths.package(name, record["sha"])
             info = inspect_package(source_dir, record["source"])
+            settings = _declared_settings(source_dir, info)
+            env = _read_env(os.path.join(paths.config(name), ".env")) if any(s["model"] for s in settings) else {}
             entry["settings"] = [{"name": s["name"], "text": _setting_text(paths, name, info, s),
-                                  "choices": s["choices"], "secret": s["secret"]}
-                                 for s in _declared_settings(source_dir, info)]
+                                  "choices": s["choices"], "secret": s["secret"], "model": s["model"],
+                                  "value": env.get(s["name"]) if s["model"] else None}  # model settings are never secret
+                                 for s in settings]
         except PluginError as exc:
             entry.update(error=str(exc), settings=[])
         if entry["error"]:

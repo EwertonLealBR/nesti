@@ -93,6 +93,7 @@ class FakeDocker:
         self.fail_up_dirs = set()
         self.interrupt = False
         self.contexts = []
+        self.catalog = (0, json.dumps([{"id": "nvidia/free", "name": "Nemotron"}, {"id": "vendor/paid", "name": "Paid"}]))
 
     def __call__(self, argv, cwd=None, env=None, timeout=None, stream=False, merge_output=False):
         argv = list(argv)
@@ -138,6 +139,9 @@ class FakeDocker:
             return 0, ""
         if argv[:3] == ["docker", "image", "inspect"]:
             return (0 if self.image else 1), ""
+        if argv[:4] == ["docker", "exec", "nesti-orchestrator", "nesti"]:
+            assert argv[4:] == ["/provider", "models", "openrouter", "--json"], argv
+            return self.catalog
         if argv[:2] == ["docker", "run"]:
             if self.interrupt:
                 raise KeyboardInterrupt
@@ -820,6 +824,10 @@ for label, settings in (("a repeated key", [{"key": "A"}, {"key": "A"}]), ("empt
                         ("a secret with choices", [{"key": "A", "secret": True, "choices": ["x"]}]),
                         ("a non-boolean secret", [{"key": "A", "secret": "yes"}]),
                         ("a choice with a space", [{"key": "A", "choices": ["a b"]}]),
+                        ("a model with choices", [{"key": "A", "model": "openrouter", "choices": ["x"]}]),
+                        ("a model with secret", [{"key": "A", "model": "openrouter", "secret": False}]),
+                        ("an unknown model provider", [{"key": "A", "model": "claude"}]),
+                        ("a non-string model provider", [{"key": "A", "model": ["openrouter"]}]),
                         ("settings without compose", [{"key": "A"}])):
     extra = {"skills": [{"name": "s", "path": "s.md"}]} if "without compose" in label else {"compose": "compose.yml"}
     repo = BASE / ("bad-setting-" + label.replace(" ", "-"))
@@ -863,6 +871,47 @@ check(code == 0 and len(FAKE.argvs("up")) == ups + 1 and "Enabled setbox" in out
       and np._read_env(str(env_file))["MODEL"] == model and registry()["packages"]["setbox"]["enabled"],
       "enabled: the value is saved and the service re-enabled: %s" % err.strip())
 run("remove", "setbox")
+
+MODELBOX = BASE / "modelbox"
+commit(MODELBOX, {"nesti-plugin.json": json.dumps(dict(manifest, name="modelbox", settings=[
+                      {"key": "MODEL", "model": "openrouter"}, {"key": "API_KEY", "secret": True}])),
+                  "compose.yml": "services: {}\n", "prepare.sh": "true\n", ".env.example": "API_TOKEN=\nHOOK_SECRET=\n"},
+       tag="v1")
+code, out, err = run("install", str(MODELBOX), "--ref", "v1", "--trust")
+catalog_note = "(from Nesti's openrouter catalog: nesti /provider models openrouter)"
+check(code == 0 and "setting:  MODEL = not set (plugin default) %s; change with: nesti /modelbox MODEL <model id>"
+      % catalog_note in out, "a model setting installs and names Nesti's catalog: %s" % err.strip())
+env_file = Path(PATHS.config("modelbox"), ".env")
+original = "API_TOKEN=tok-789\nAPI_KEY=old-key\nHOOK_SECRET=%s\n" % SECRET
+env_file.write_text(original)
+code, out, err = run("settings", "modelbox", "MODEL", "nvidia/free")
+check(code == 0 and env_file.read_text() == original + "MODEL=nvidia/free\n" and "next 'nesti /plugin enable" in out
+      and FAKE.calls[-1]["argv"] == ["docker", "exec", "nesti-orchestrator", "nesti", "/provider", "models",
+                                     "openrouter", "--json"],
+      "a catalog ID is checked through the orchestrator CLI and saved: %s" % err.strip())
+code, out, _ = run("settings", "modelbox")
+check(code == 0 and "  MODEL = nvidia/free %s\n" % catalog_note in out and "old-key" not in out,
+      "settings shows the model value and its catalog")
+modelbox_entry = next(e for e in np.plugin_overview(PATHS) if e["name"] == "modelbox")
+check([(s["model"], s["value"]) for s in modelbox_entry["settings"]] == [("openrouter", "nvidia/free"), (None, None)]
+      and "old-key" not in json.dumps(modelbox_entry), "overview carries the model provider and current ID, no secret")
+saved = env_file.read_bytes()
+code, _, err = run("enable", "modelbox")
+ups = len(FAKE.argvs("up"))
+for catalog, expected, diagnostic in (((0, "[]"), 2, "nesti /provider models openrouter"),
+                                      ((1, "container nesti-orchestrator is not running"), 1, "is nesti-orchestrator running"),
+                                      ((0, "not json"), 1, "did not print JSON"),
+                                      ((0, '[{"name": "no id"}]'), 1, "unexpected rows")):
+    FAKE.catalog = catalog
+    code, _, err = run("settings", "modelbox", "MODEL", "vendor/paid")
+    check(code == expected and diagnostic in err and env_file.read_bytes() == saved and len(FAKE.argvs("up")) == ups,
+          "rejected model ID / unreadable catalog: nothing written or re-enabled (%s)" % diagnostic)
+FAKE.catalog = (0, json.dumps([{"id": "vendor/paid", "name": "Paid"}]))
+code, out, err = run("settings", "modelbox", "MODEL", "vendor/paid")
+check(code == 0 and np._read_env(str(env_file))["MODEL"] == "vendor/paid" and len(FAKE.argvs("up")) == ups + 1
+      and "Enabled modelbox" in out, "enabled: a catalog ID is saved and the plugin re-enabled: %s" % err.strip())
+FAKE.catalog = FakeDocker().catalog
+run("remove", "modelbox")
 
 MULTIBOX = BASE / "multibox"
 commit(MULTIBOX, {"nesti-plugin.json": json.dumps(dict(manifest, name="multibox", configure=["sh", "configure.sh"],
@@ -1422,6 +1471,37 @@ check("$" not in menu.details and "per 1M" not in menu.details and "subsequent c
       and menu.captured == [["/provider", "model", "claude", "claude-b"]]
       and menu.prices["claude-a"] == "—",
       "subscription models render without prices and select through the existing setter")
+
+
+async def plugin_model(menu):
+    await menu.choose("multibox")
+    await menu.pick(0)
+    menu.models = await menu.screen(nm.ModelsScreen)
+    await menu.idle()
+    menu.before = {key: cell(menu, key, "badges").plain for key in table_ids(menu)}
+    table = menu.models.query_one(nm.DataTable)
+    table.move_cursor(row=table.get_row_index("nvidia/free"))
+    await menu.pilot.press("enter")
+    menu.details = str((await menu.screen(nm.ChoiceScreen)).query_one(".body").render())
+    await menu.pick(0)
+    menu.question = (await menu.screen(nm.ConfirmScreen)).question
+    await menu.pilot.press("y")
+    await menu.until(lambda: isinstance(menu.app.screen, nm.ModelsScreen))
+    await menu.idle()
+    menu.after = {key: cell(menu, key, "badges").plain for key in table_ids(menu)}
+    await menu.pilot.press("escape")
+    await menu.idle()
+
+
+model_setting = dict(public, choices=None, model="openrouter", value="vendor/paid")
+menu = Menu(entries=[dict(menu_entry, settings=[model_setting, secret])]).run(plugin_model)
+check(menu.metadata_calls.call_args_list == [mock.call(["/provider", "models", "openrouter"])]
+      and menu.before["vendor/paid"] == "SELECTED" and menu.after["nvidia/free"] == "SELECTED FREE"
+      and "multibox" in menu.question and "MODEL" in menu.question and "planner and coder" not in menu.question
+      and "multibox plugin's MODEL" in menu.details
+      and menu.launched == [(["/plugin", "settings", "multibox", "MODEL", "nvidia/free"], None)]
+      and not menu.captured and menu.selected_calls.call_count == 0,
+      "a plugin model setting reuses the model browser: its value is SELECTED and the choice sets the plugin key")
 
 
 async def provider_picks(menu):

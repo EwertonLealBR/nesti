@@ -296,14 +296,19 @@ class SettingScreen(ModalScreen):
 
 
 class ModelsScreen(Screen):
-    """Browse a provider's models: live filter, sortable columns, details and a confirmed selection."""
+    """Browse a provider's models: live filter, sortable columns, details and a confirmed selection.
+
+    Without *setting* the choice becomes Nesti's model for *provider*; with *setting* = (plugin, KEY) it
+    becomes that plugin setting's value.
+    """
 
     BINDINGS = [Binding("escape", "dismiss", "Back"), Binding("slash", "filter", "Filter"),
                 Binding("s", "sort", "Sort")]
 
-    def __init__(self, provider: str, models: list[dict], configured: str | None) -> None:
+    def __init__(self, provider: str, models: list[dict], configured: str | None,
+                 setting: tuple[str, str] | None = None) -> None:
         super().__init__()
-        self.provider, self.models, self.configured = provider, models, configured
+        self.provider, self.models, self.configured, self.setting = provider, models, configured, setting
         self.by_id = {model["id"]: model for model in models}
         self.filter_text = ""
         self.sort_column: str | None = None
@@ -381,12 +386,22 @@ class ModelsScreen(Screen):
         body = "".join("[%s] " % badge for badge in _badges(model, self.configured)) + _model_title(model)
         if model.get("input_price") is not None:
             body += "\nCatalog prices are indicative; routed provider pricing may differ."
-        body += (f"\nSelecting a model affects subsequent {self.provider} calls; "
-                 "API enable flags and provider priority stay unchanged.")
-        if await app.push_screen_wait(ChoiceScreen("Model details", [("Use this model for Nesti", True)], body)) \
-                is not True:
+        if self.setting:
+            plugin, key = self.setting
+            body += f"\nSelecting a model saves the {plugin} plugin's {key}; an enabled plugin is re-enabled."
+            label, question = f"Use this model for {plugin}", f"Use {model['id']} for the {plugin} setting {key}?"
+        else:
+            body += (f"\nSelecting a model affects subsequent {self.provider} calls; "
+                     "API enable flags and provider priority stay unchanged.")
+            label, question = "Use this model for Nesti", f"Use {model['id']} for Nesti's planner and coder?"
+        if await app.push_screen_wait(ChoiceScreen("Model details", [(label, True)], body)) is not True:
             return
-        if not await app.push_screen_wait(ConfirmScreen(f"Use {model['id']} for Nesti's planner and coder?")):
+        if not await app.push_screen_wait(ConfirmScreen(question)):
+            return
+        if self.setting:
+            if app.execute(["/plugin", "settings", *self.setting, model["id"]]) == 0:
+                self.configured = model["id"]
+                self._populate()
             return
         if await app.capture(["/provider", "model", self.provider, model["id"]]) == 0:
             self.configured = await app.background(_selected_model, self.provider)
@@ -629,6 +644,12 @@ class NestiMenu(App):
             return
         if isinstance(selected, str):
             self.execute(["/plugin", selected, entry["name"]])
+            return
+        if selected.get("model"):
+            models = await self.background(_metadata, ["/provider", "models", selected["model"]])
+            if models is not None:
+                await self.push_screen_wait(ModelsScreen(selected["model"], models, selected.get("value") or None,
+                                                         (entry["name"], selected["name"])))
             return
         value = await self.push_screen_wait(SettingScreen(entry["name"], selected))
         if not value:
