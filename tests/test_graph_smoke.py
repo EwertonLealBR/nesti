@@ -801,7 +801,7 @@ from issue_scope import (  # noqa: E402
     SCOPES, classify_issue, declared_scope, documentation_request, widen,
 )
 
-# ISSUE_GUIDELINE.md examples 1–5.
+# docs/ISSUE_GUIDELINE.md examples 1–5.
 _GUIDELINE_EXAMPLES = (
     ("Add task storage and API",
      "We need to store tasks. Please add a `tasks` table (title, optional description, a done "
