@@ -22,7 +22,7 @@ The Windows launcher preserves Docker arguments in new shell sessions.
 install.sh also adds ~/.local/bin to the Windows user Path for the launcher.
 
 Examples (non-interactive):
-  NESTI_FORGE=gitlab GITLAB_TOKEN=... GITLAB_PROJECT_PATH=group/project ./install.sh --yes
+  NESTI_FORGE=gitlab NESTI_GITLAB_TOKEN=... NESTI_GITLAB_REPOSITORY=group/project ./install.sh --yes
   NESTI_FORGE=github NESTI_GITHUB_TOKEN=... NESTI_GITHUB_REPOSITORY=owner/repo ./install.sh --yes
 EOF
 }
@@ -149,13 +149,13 @@ default_for() {
     printf '%s' "$value"
 }
 
-# is_placeholder KEY VALUE: empty for any key; the old sample host for GITLAB_URL; github.com's
+# is_placeholder KEY VALUE: empty for any key; the old sample host for NESTI_GITLAB_URL; github.com's
 # public URLs for the GitHub Enterprise URL keys;
 # a your_* sample only for secrets and the Telegram chat id (real names may start with your_).
 is_placeholder() {
     [ -n "$2" ] || return 0
     case $1 in
-        GITLAB_URL) [ "${2%/}" = https://gitlab.yourdomain.com ] ;;
+        NESTI_GITLAB_URL) [ "${2%/}" = https://gitlab.yourdomain.com ] ;;
         NESTI_GITHUB_URL) [ "${2%/}" = https://github.com ] ;;
         NESTI_GITHUB_API_URL) [ "${2%/}" = https://api.github.com ] ;;
         *_TOKEN|*_API_KEY|TELEGRAM_CHAT_ID) [[ "$2" == your_* ]] ;;
@@ -287,16 +287,16 @@ if [ "$NESTI_FORGE" = github ]; then
     PROJECT_URL="$NESTI_GITHUB_URL/$NESTI_GITHUB_REPOSITORY"
 else
     FORGE_NAME=GitLab
-    ask GITLAB_URL "GitLab URL (e.g. https://gitlab.com or https://gitlab.yourdomain.com)" valid_url
-    GITLAB_URL=${REPLY_VALUE%/}
-    ask_secret GITLAB_TOKEN "GitLab token (api scope)" required
-    GITLAB_TOKEN=$REPLY_VALUE
-    ask GITLAB_PROJECT_PATH "GitLab project path (namespace/project)" valid_project
-    GITLAB_PROJECT_PATH=$REPLY_VALUE
-    ask GITLAB_DEFAULT_BRANCH "Default branch" valid_nonempty
-    GITLAB_DEFAULT_BRANCH=$REPLY_VALUE
-    REPO_PATH=$GITLAB_PROJECT_PATH
-    PROJECT_URL="$GITLAB_URL/$GITLAB_PROJECT_PATH"
+    ask NESTI_GITLAB_URL "GitLab URL (e.g. https://gitlab.com or https://gitlab.yourdomain.com)" valid_url
+    NESTI_GITLAB_URL=${REPLY_VALUE%/}
+    ask_secret NESTI_GITLAB_TOKEN "GitLab token (api scope)" required
+    NESTI_GITLAB_TOKEN=$REPLY_VALUE
+    ask NESTI_GITLAB_REPOSITORY "GitLab project path (namespace/project)" valid_project
+    NESTI_GITLAB_REPOSITORY=$REPLY_VALUE
+    ask NESTI_GITLAB_DEFAULT_BRANCH "Default branch" valid_nonempty
+    NESTI_GITLAB_DEFAULT_BRANCH=$REPLY_VALUE
+    REPO_PATH=$NESTI_GITLAB_REPOSITORY
+    PROJECT_URL="$NESTI_GITLAB_URL/$NESTI_GITLAB_REPOSITORY"
 fi
 ask NESTI_ISSUE_LABEL "Opt-in issue label" valid_nonempty
 NESTI_ISSUE_LABEL=$REPLY_VALUE
@@ -365,15 +365,15 @@ if [ "$NESTI_FORGE" = github ]; then
     env_set NESTI_GITHUB_REPOSITORY "$NESTI_GITHUB_REPOSITORY"
     env_set NESTI_GITHUB_DEFAULT_BRANCH "$NESTI_GITHUB_DEFAULT_BRANCH"
 else
-    env_set GITLAB_URL "$GITLAB_URL"
-    env_set GITLAB_TOKEN "$GITLAB_TOKEN"
-    env_set GITLAB_PROJECT_PATH "$GITLAB_PROJECT_PATH"
-    env_set GITLAB_DEFAULT_BRANCH "$GITLAB_DEFAULT_BRANCH"
-    GITLAB_HOST=$("${PYTHON[@]}" -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname, end="")' "$GITLAB_URL")
-    GITLAB_REPO_HTTPS="$GITLAB_URL/$GITLAB_PROJECT_PATH.git"
-    GITLAB_REPO_SSH="git@$GITLAB_HOST:$GITLAB_PROJECT_PATH.git"
-    env_set GITLAB_REPO_HTTPS "$GITLAB_REPO_HTTPS"
-    env_set GITLAB_REPO_SSH "$GITLAB_REPO_SSH"
+    env_set NESTI_GITLAB_URL "$NESTI_GITLAB_URL"
+    env_set NESTI_GITLAB_TOKEN "$NESTI_GITLAB_TOKEN"
+    env_set NESTI_GITLAB_REPOSITORY "$NESTI_GITLAB_REPOSITORY"
+    env_set NESTI_GITLAB_DEFAULT_BRANCH "$NESTI_GITLAB_DEFAULT_BRANCH"
+    GITLAB_HOST=$("${PYTHON[@]}" -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname, end="")' "$NESTI_GITLAB_URL")
+    NESTI_GITLAB_REPO_HTTPS="$NESTI_GITLAB_URL/$NESTI_GITLAB_REPOSITORY.git"
+    NESTI_GITLAB_REPO_SSH="git@$GITLAB_HOST:$NESTI_GITLAB_REPOSITORY.git"
+    env_set NESTI_GITLAB_REPO_HTTPS "$NESTI_GITLAB_REPO_HTTPS"
+    env_set NESTI_GITLAB_REPO_SSH "$NESTI_GITLAB_REPO_SSH"
 fi
 env_set NESTI_PROJECT_PATH "$NESTI_PROJECT_PATH"
 env_set NESTI_ISSUE_LABEL "$NESTI_ISSUE_LABEL"
@@ -484,7 +484,7 @@ if [ "$NESTI_FORGE" = github ]; then
     github_check labels || die "GitHub check failed."
 else
     STEP="GitLab check"
-    GL_LOGIN=$(NESTI_GL_TOKEN=$GITLAB_TOKEN NESTI_GL_URL=$GITLAB_URL NESTI_GL_PROJECT=$GITLAB_PROJECT_PATH \
+    GL_LOGIN=$(NESTI_GL_TOKEN=$NESTI_GITLAB_TOKEN NESTI_GL_URL=$NESTI_GITLAB_URL NESTI_GL_PROJECT=$NESTI_GITLAB_REPOSITORY \
     NESTI_GL_LABEL=$NESTI_ISSUE_LABEL NESTI_GL_VERIFY=$(default_for GITLAB_SSL_VERIFY) \
     "${PYTHON[@]}" - <<'PY'
 import json, os, ssl, sys, urllib.error, urllib.parse, urllib.request
@@ -562,10 +562,10 @@ if [ -e "$PROJECT_CHECKOUT" ]; then
 else
     if [ "$NESTI_FORGE" = github ]; then
         clone_https "$NESTI_GITHUB_URL" "x-access-token:$NESTI_GITHUB_TOKEN" "$NESTI_GITHUB_URL/$NESTI_GITHUB_REPOSITORY.git"
-    elif [ "$(default_for GITLAB_USE_SSH)" = true ]; then
-        git clone "$GITLAB_REPO_SSH" "$PROJECT_CHECKOUT"
+    elif [ "$(default_for NESTI_GITLAB_USE_SSH)" = true ]; then
+        git clone "$NESTI_GITLAB_REPO_SSH" "$PROJECT_CHECKOUT"
     else
-        clone_https "$GITLAB_URL" "oauth2:$GITLAB_TOKEN" "$GITLAB_REPO_HTTPS"
+        clone_https "$NESTI_GITLAB_URL" "oauth2:$NESTI_GITLAB_TOKEN" "$NESTI_GITLAB_REPO_HTTPS"
     fi
     echo "Project checkout: $PROJECT_CHECKOUT (cloned)"
 fi

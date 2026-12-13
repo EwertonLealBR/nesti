@@ -98,8 +98,8 @@ _PLAN_TRUNCATION_MARKER: str = "\n[… rest of this plan truncated …]"
 _LARAVEL_MAJOR: str = "13"
 
 # ── Project context (read once at import; stable across the process lifetime) ──
-_GITLAB_PROJECT: str = os.environ.get("GITLAB_PROJECT_PATH", "the project")
-_DEFAULT_BRANCH: str = os.environ.get("GITLAB_DEFAULT_BRANCH", "main")
+_GITLAB_PROJECT: str = os.environ.get("NESTI_GITLAB_REPOSITORY", "the project")
+_DEFAULT_BRANCH: str = os.environ.get("NESTI_GITLAB_DEFAULT_BRANCH", "main")
 
 # Splits build_code_prompt's user prompt: everything before it is identical across attempts of one issue.
 # llm_client caches it on Anthropic models and strips it for every other provider.

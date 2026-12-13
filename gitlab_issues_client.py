@@ -67,8 +67,8 @@ class GitLabIssuesClient:
     """Issue intake and lifecycle against the GitLab API."""
 
     def __init__(self) -> None:
-        self.base_url = os.environ["GITLAB_URL"].rstrip("/")
-        self.token = os.environ["GITLAB_TOKEN"]
+        self.base_url = os.environ["NESTI_GITLAB_URL"].rstrip("/")
+        self.token = os.environ["NESTI_GITLAB_TOKEN"]
         self.project_path = forge.path()
         self.issue_label = (
             os.environ.get("NESTI_ISSUE_LABEL", _DEFAULT_ISSUE_LABEL).strip()

@@ -6,11 +6,11 @@ Forge-specific code lives only here and in ``*_client.py``; everything else
 builds its clients through ``issue_client()`` / ``repo_client()`` and names the
 forge through ``term()``. ``NESTI_FORGE`` selects the forge (default ``gitlab``).
 
-The orchestrator acts on ``GITLAB_PROJECT_PATH`` (GitHub: ``NESTI_GITHUB_REPOSITORY``) from ``.env``. An MCP server
+The orchestrator acts on ``NESTI_GITLAB_REPOSITORY`` (GitHub: ``NESTI_GITHUB_REPOSITORY``) from ``.env``. An MCP server
 process serves one client connection and acts on that client's project, read
 from the client checkout's git remote (``bind_client``): the remote's host picks
 the forge (``NESTI_GITHUB_URL``'s host, when ``NESTI_GITHUB_TOKEN`` is set, or
-``GITLAB_URL``'s), and a bound process's ``kind()`` is that forge, not
+``NESTI_GITLAB_URL``'s), and a bound process's ``kind()`` is that forge, not
 ``NESTI_FORGE``. Without a resolvable remote it refuses project tools instead of
 falling back to ``.env``.
 """
@@ -160,7 +160,7 @@ def project_from_remote(remote: str, gitlab_url: str) -> str:
     gitlab = urlsplit(gitlab_url)
     if host.lower() != (gitlab.hostname or "").lower():
         raise ValueError(
-            f"the git remote is on {host or 'an unknown host'}, not on GITLAB_URL's {gitlab.hostname}"
+            f"the git remote is on {host or 'an unknown host'}, not on NESTI_GITLAB_URL's {gitlab.hostname}"
         )
     path = path.strip("/")
     if (prefix := gitlab.path.strip("/")) and path.startswith(prefix + "/"):
@@ -178,10 +178,10 @@ def bind_client(remote: str) -> None:
     forges = {}
     if os.environ.get("NESTI_GITHUB_TOKEN"):
         forges["github"] = ("NESTI_GITHUB_URL", _github_url())
-    gitlab_token = os.environ.get("GITLAB_TOKEN", "").strip()
+    gitlab_token = os.environ.get("NESTI_GITLAB_TOKEN", "").strip()
     # .env.example's GitLab placeholders must not claim gitlab.com on a GitHub-only install.
-    if os.environ.get("GITLAB_URL") and gitlab_token and not gitlab_token.startswith("your_"):
-        forges["gitlab"] = ("GITLAB_URL", os.environ["GITLAB_URL"])
+    if os.environ.get("NESTI_GITLAB_URL") and gitlab_token and not gitlab_token.startswith("your_"):
+        forges["gitlab"] = ("NESTI_GITLAB_URL", os.environ["NESTI_GITLAB_URL"])
     try:
         host = _split_remote(remote)[0].lower()
         name = next(
@@ -211,7 +211,7 @@ def client_bound() -> bool:
 def path() -> str:
     """The acted-on project's ``namespace/project`` path; raises ``ValueError`` for an unresolved client."""
     if _bound is None:
-        return os.environ["NESTI_GITHUB_REPOSITORY" if kind() == "github" else "GITLAB_PROJECT_PATH"]
+        return os.environ["NESTI_GITHUB_REPOSITORY" if kind() == "github" else "NESTI_GITLAB_REPOSITORY"]
     if "error" in _bound:
         raise ValueError(_bound["error"])
     return _bound["path"]
@@ -222,7 +222,7 @@ def default_branch() -> str:
     if _bound is None:
         if kind() == "github":
             return os.environ.get("NESTI_GITHUB_DEFAULT_BRANCH", "main")
-        return os.environ.get("GITLAB_DEFAULT_BRANCH", "main")
+        return os.environ.get("NESTI_GITLAB_DEFAULT_BRANCH", "main")
     project = path()
     if "default_branch" not in _bound:
         if kind() == "github":
@@ -233,8 +233,8 @@ def default_branch() -> str:
             raise_for_status(response)
         else:
             response = requests.get(
-                f"{os.environ['GITLAB_URL'].rstrip('/')}/api/v4/projects/{quote(project, safe='')}",
-                headers={"PRIVATE-TOKEN": os.environ["GITLAB_TOKEN"]},
+                f"{os.environ['NESTI_GITLAB_URL'].rstrip('/')}/api/v4/projects/{quote(project, safe='')}",
+                headers={"PRIVATE-TOKEN": os.environ["NESTI_GITLAB_TOKEN"]},
                 verify=os.environ.get("GITLAB_SSL_VERIFY", "true").lower() != "false",
                 timeout=15,
             )
@@ -246,5 +246,5 @@ def default_branch() -> str:
 def identity() -> str:
     """``host/namespace/project`` in lower case, e.g. ``gitlab.com/acme/shop``; scopes Redis records."""
     project = path()  # first: an unresolved client raises its own error
-    url = _github_url() if kind() == "github" else os.environ["GITLAB_URL"]
+    url = _github_url() if kind() == "github" else os.environ["NESTI_GITLAB_URL"]
     return f"{urlsplit(url).hostname}/{project}".lower()

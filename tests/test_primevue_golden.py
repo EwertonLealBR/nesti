@@ -45,9 +45,9 @@ for _name in (
 ):
     os.environ.pop(_name, None)
 os.environ.update({
-    "GITLAB_URL": "https://gitlab.test",
-    "GITLAB_PROJECT_PATH": PROJECT,
-    "GITLAB_DEFAULT_BRANCH": BRANCH,
+    "NESTI_GITLAB_URL": "https://gitlab.test",
+    "NESTI_GITLAB_REPOSITORY": PROJECT,
+    "NESTI_GITLAB_DEFAULT_BRANCH": BRANCH,
     "REDIS_URL": "redis://127.0.0.1:1/0",   # unreachable → memory fallback
     "NESTI_RERANKER_ENABLED": "false",
     "ANTHROPIC_API_ENABLED": "false",

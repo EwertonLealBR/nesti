@@ -14,8 +14,8 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 # save_layout records forge.identity(): pin the GitLab project instead of reading the operator's environment.
-os.environ["GITLAB_URL"] = "https://gitlab.test"
-os.environ["GITLAB_PROJECT_PATH"] = "acme/shop"
+os.environ["NESTI_GITLAB_URL"] = "https://gitlab.test"
+os.environ["NESTI_GITLAB_REPOSITORY"] = "acme/shop"
 os.environ.pop("NESTI_FORGE", None)
 
 import project_boost

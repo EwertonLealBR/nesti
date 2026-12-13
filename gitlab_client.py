@@ -10,7 +10,7 @@ Responsibilities:
 
 Authentication: personal access token (HTTPS) is the default; it travels as a
 per-call http.extraHeader (git_auth), never in the remote URL or .git/config.
-SSH key auth can be used by setting GITLAB_REPO_SSH and GITLAB_USE_SSH=true.
+SSH key auth can be used by setting NESTI_GITLAB_REPO_SSH and NESTI_GITLAB_USE_SSH=true.
 """
 
 import base64
@@ -27,17 +27,17 @@ logger = logging.getLogger(__name__)
 
 class GitLabClient(git_auth.GitRepoClient):
     def __init__(self):
-        self.gitlab_url = os.environ["GITLAB_URL"].rstrip("/")
-        self.token = os.environ["GITLAB_TOKEN"]
+        self.gitlab_url = os.environ["NESTI_GITLAB_URL"].rstrip("/")
+        self.token = os.environ["NESTI_GITLAB_TOKEN"]
         self.project_path = forge.path()
         self.default_branch = forge.default_branch()
-        # GITLAB_REPO_SSH names the orchestrator's project; a bound MCP client clones its own over HTTPS.
+        # NESTI_GITLAB_REPO_SSH names the orchestrator's project; a bound MCP client clones its own over HTTPS.
         self.use_ssh = (
-            os.environ.get("GITLAB_USE_SSH", "false").lower() == "true"
+            os.environ.get("NESTI_GITLAB_USE_SSH", "false").lower() == "true"
             and not forge.client_bound()
         )
         self.repo_url = (
-            os.environ.get("GITLAB_REPO_SSH")
+            os.environ.get("NESTI_GITLAB_REPO_SSH")
             if self.use_ssh
             else self._https_clone_url()
         )
