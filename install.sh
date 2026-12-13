@@ -485,7 +485,7 @@ if [ "$NESTI_FORGE" = github ]; then
 else
     STEP="GitLab check"
     GL_LOGIN=$(NESTI_GL_TOKEN=$NESTI_GITLAB_TOKEN NESTI_GL_URL=$NESTI_GITLAB_URL NESTI_GL_PROJECT=$NESTI_GITLAB_REPOSITORY \
-    NESTI_GL_LABEL=$NESTI_ISSUE_LABEL NESTI_GL_VERIFY=$(default_for GITLAB_SSL_VERIFY) \
+    NESTI_GL_LABEL=$NESTI_ISSUE_LABEL NESTI_GL_VERIFY=$(default_for NESTI_GITLAB_SSL_VERIFY) \
     "${PYTHON[@]}" - <<'PY'
 import json, os, ssl, sys, urllib.error, urllib.parse, urllib.request
 

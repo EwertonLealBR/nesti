@@ -235,7 +235,7 @@ def default_branch() -> str:
             response = requests.get(
                 f"{os.environ['NESTI_GITLAB_URL'].rstrip('/')}/api/v4/projects/{quote(project, safe='')}",
                 headers={"PRIVATE-TOKEN": os.environ["NESTI_GITLAB_TOKEN"]},
-                verify=os.environ.get("GITLAB_SSL_VERIFY", "true").lower() != "false",
+                verify=os.environ.get("NESTI_GITLAB_SSL_VERIFY", "true").lower() != "false",
                 timeout=15,
             )
             response.raise_for_status()

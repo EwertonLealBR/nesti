@@ -83,7 +83,7 @@ class GitLabIssuesClient:
             {"PRIVATE-TOKEN": self.token, "Content-Type": "application/json"}
         )
         self.session.verify = (
-            os.environ.get("GITLAB_SSL_VERIFY", "true").lower() != "false"
+            os.environ.get("NESTI_GITLAB_SSL_VERIFY", "true").lower() != "false"
         )
 
     # ------------------------------------------------------------------

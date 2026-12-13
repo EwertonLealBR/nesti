@@ -45,7 +45,7 @@ class GitLabClient(git_auth.GitRepoClient):
         self._session.headers.update(
             {"PRIVATE-TOKEN": self.token, "Content-Type": "application/json"}
         )
-        self._session.verify = os.environ.get("GITLAB_SSL_VERIFY", "true").lower() != "false"
+        self._session.verify = os.environ.get("NESTI_GITLAB_SSL_VERIFY", "true").lower() != "false"
         # install.sh authenticates its first clone with the same header.
         basic = base64.b64encode(f"oauth2:{self.token}".encode()).decode()
         header = f"Authorization: Basic {basic}"
