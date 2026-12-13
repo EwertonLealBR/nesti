@@ -37,6 +37,14 @@ NESTI_PLUGIN_CONTEXT: a temporary JSON file, removed afterwards, holding the run
 with the enabled skill bindings of every other package in runtime order. Enable recreates the
 services, so they always run on the configuration just generated; when that context changes
 later, ``list`` and every mutating command report the service as stale until it is re-enabled.
+
+A native manifest may declare a stable ``version`` (X.Y.Z). Install and update record the installed
+version in the registry as {"value", "source" (manifest | tag), "exact"}: the manifest's version, else
+the newest stable vX.Y.Z tag that is an ancestor of the installed commit (``exact`` when the commit is
+that tag), else null; records without the field are unknown. ``outdated`` asks each package's
+repository through a non-interactive, timed ``git ls-remote``: with stable tags, an update is the
+latest tag above the recorded version (unknown version: a latest tag on another commit); without
+tags, a default branch HEAD other than the installed commit. Nothing is ever upgraded automatically.
 """
 
 import argparse
@@ -50,6 +58,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -96,7 +105,11 @@ ARG_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SETTING_VALUE_RE = re.compile(r"[^\s'\"#$\\\x00-\x1f\x7f]{1,128}")  # fullmatch; '$' would interpolate in Compose
 URL_PATH_RE = re.compile(r"^/[A-Za-z0-9._~/%-]*$")
-_MANIFEST_KEYS = {"schema_version", "name", "nesti_plugin_api", "compose", "prepare", "configure", "config",
+SEMVER_RE = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")  # fullmatch: a manifest's stable version
+TAG_RE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")  # fullmatch: a stable release tag, as nesti_update.VERSION_RE
+LS_REMOTE_TIMEOUT = 20
+EXIT_AVAILABLE = 3  # 'outdated' found updates; nesti_update --check uses the same status
+_MANIFEST_KEYS = {"schema_version", "name", "nesti_plugin_api", "version", "compose", "prepare", "configure", "config",
                   "skills", "events", "settings"}
 _EVENT_KEYS = {"name", "service", "port", "path", "readiness_path", "secret_key"}
 _PROBE_CODE = (
@@ -363,20 +376,157 @@ def _resolve(checkout: str, ref: str) -> str:
     raise PluginError("ref %r is not a tag or commit of the repository" % ref)
 
 
-def _fetch(paths: Paths, url: str, ref: Optional[str]) -> Tuple[str, str, str]:
-    """Clone at a tag/commit or default HEAD; returns (scratch, checkout, sha)."""
+def _version_key(value: Any) -> Optional[Tuple[int, int, int]]:
+    """(major, minor, patch) of a manifest version X.Y.Z or a stable tag vX.Y.Z, else None."""
+    match = (SEMVER_RE.fullmatch(value) or TAG_RE.fullmatch(value)) if isinstance(value, str) else None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3))) if match else None
+
+
+def _tag_version(checkout: str, sha: str) -> Optional[Dict[str, Any]]:
+    """The newest stable vX.Y.Z tag that is an ancestor of ``sha``, and whether ``sha`` is that tag."""
+    tags = [t for t in _git(["-C", checkout, "tag", "--merged", sha, "--list", "v*"]).split() if TAG_RE.fullmatch(t)]
+    if not tags:
+        return None
+    tag = max(tags, key=_version_key)
+    exact = _git(["-C", checkout, "rev-parse", "--verify", "refs/tags/%s^{commit}" % tag]) == sha
+    return {"value": tag, "source": "tag", "exact": exact}
+
+
+def _package_version(info: Dict[str, Any], tag_version: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The registry version record: the native manifest's version, else the ancestor tag, else None."""
+    declared = info["manifest"].get("version") if info["manifest"] else None
+    return {"value": declared, "source": "manifest", "exact": True} if declared else tag_version
+
+
+def version_text(record: Dict[str, Any]) -> str:
+    """The installed version for display: '1.0.0', 'v5.4.0', '<sha7> (after v5.3.0)' or '<sha7> (version unknown)'."""
+    version, short = record.get("version"), record["sha"][:7]
+    if not version:
+        return "%s (version unknown)" % short
+    if version["source"] == "tag" and not version["exact"]:
+        return "%s (after %s)" % (short, version["value"])
+    return version["value"]
+
+
+def _fetch(paths: Paths, url: str, ref: Optional[str]) -> Tuple[str, str, str, Optional[Dict[str, Any]]]:
+    """Clone at a tag/commit or default HEAD; returns (scratch, checkout, sha, ancestor tag version)."""
     os.makedirs(paths.tmp, exist_ok=True)
     scratch = tempfile.mkdtemp(prefix="fetch-", dir=paths.tmp)
     checkout = os.path.join(scratch, "src")
     try:
         _git(["clone", "--no-checkout", "--quiet", "--", url, checkout])
         sha = _resolve(checkout, ref) if ref is not None else _git(["-C", checkout, "rev-parse", "--verify", "HEAD^{commit}"])
+        tag_version = _tag_version(checkout, sha)
         _git(["-C", checkout, "checkout", "--quiet", "--detach", sha])
         _rmtree(os.path.join(checkout, ".git"))
     except BaseException:
         _rmtree(scratch)
         raise
-    return scratch, checkout, sha
+    return scratch, checkout, sha, tag_version
+
+
+def _ssh_command() -> Optional[str]:
+    """The operator's ssh command plus BatchMode, in git's lookup order; None leaves a GIT_SSH wrapper as it is."""
+    command = os.environ.get("GIT_SSH_COMMAND", "")
+    if not command:
+        try:
+            command = subprocess.run(["git", "config", "--get", "core.sshCommand"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",
+                                     errors="replace").stdout.strip()
+        except FileNotFoundError:
+            command = ""  # _ls_remote reports the missing git
+    if not command and os.environ.get("GIT_SSH"):
+        return None
+    return (command or "ssh") + " -o BatchMode=yes"
+
+
+def _ls_remote(url: str, env: Dict[str, str]) -> str:
+    """``git ls-remote`` of HEAD and v* tags: stdin closed, no terminal, killed after LS_REMOTE_TIMEOUT."""
+    kwargs = {} if os.name == "nt" else {"start_new_session": True}  # no controlling tty: ssh cannot prompt
+    try:
+        proc = subprocess.Popen(["git", "ls-remote", "--", url, "HEAD", "refs/tags/v*"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, encoding="utf-8",
+                                errors="replace", **kwargs)
+    except FileNotFoundError as exc:
+        raise PluginError("git is not installed") from exc
+    with proc:
+        try:
+            out, err = proc.communicate(timeout=LS_REMOTE_TIMEOUT)
+        except BaseException as exc:
+            with contextlib.suppress(OSError):
+                if os.name == "nt":
+                    proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)  # ssh or a credential helper below git too
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise PluginError("timed out after %d s" % LS_REMOTE_TIMEOUT) from None
+            raise
+    if proc.returncode:
+        lines = [line.strip() for line in err.splitlines() if line.strip()]
+        reason = lines[0] if lines else "git ls-remote exited %d" % proc.returncode
+        raise PluginError((reason[7:] if reason.startswith("fatal: ") else reason)[:200])
+    return out
+
+
+def parse_ls_remote(text: str) -> Tuple[Optional[str], Dict[str, str]]:
+    """Default branch HEAD and stable vX.Y.Z tag -> commit from ``git ls-remote`` output (peeled lines win)."""
+    head, tags, peeled = None, {}, {}  # type: Optional[str], Dict[str, str], Dict[str, str]
+    for line in text.splitlines():
+        sha, _, ref = line.strip().partition("\t")
+        if ref == "HEAD":
+            head = sha
+        elif ref.startswith("refs/tags/"):
+            tag = ref[len("refs/tags/"):]
+            target = peeled if tag.endswith("^{}") else tags
+            tag = tag[:-3] if tag.endswith("^{}") else tag
+            if TAG_RE.fullmatch(tag):
+                target[tag] = sha
+    tags.update(peeled)
+    return head, tags
+
+
+def update_status(name: str, record: Dict[str, Any], head: Optional[str], tags: Dict[str, str]) -> Dict[str, Any]:
+    """Compare a registry record with its repository's HEAD and stable tags; raises PluginError without HEAD or tags."""
+    result = {"name": name, "status": "current", "installed": version_text(record), "available": None,
+              "target": None, "ref": None, "command": None, "reason": None}  # type: Dict[str, Any]
+    if tags:
+        latest = max(tags, key=_version_key)
+        version = record.get("version")
+        if version:
+            outdated = _version_key(version["value"]) < _version_key(latest)
+        else:
+            outdated = record["sha"] != tags[latest]
+        if outdated:
+            result.update(status="outdated", available=latest, target=latest, ref=latest,
+                          command="nesti /plugin update %s --ref %s" % (name, latest))
+    elif head is None:
+        raise PluginError("the repository has no default branch HEAD")
+    elif record["sha"] != head:
+        result.update(status="outdated", available="new commits on the default branch (%s)" % head[:7],
+                      target="latest commit", command="nesti /plugin update %s" % name)
+    return result
+
+
+def check_updates(paths: Paths) -> List[Dict[str, Any]]:
+    """Each installed package's update status from its repository (network, read-only), in name order.
+
+    A failed check is status 'failed' with a short reason, never 'current'; only an unreadable registry raises.
+    """
+    registry = load_registry(paths)
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    ssh = _ssh_command() if registry["packages"] else None
+    if ssh:
+        env["GIT_SSH_COMMAND"] = ssh
+    results = []
+    for name in sorted(registry["packages"]):
+        record = registry["packages"][name]
+        try:
+            head, tags = parse_ls_remote(_ls_remote(record["url"], env))
+            results.append(update_status(name, record, head, tags))
+        except PluginError as exc:
+            results.append({"name": name, "status": "failed", "installed": version_text(record), "available": None,
+                            "target": None, "ref": None, "command": None, "reason": str(exc)})
+    return results
 
 
 def _inside(root: str, path: str) -> bool:
@@ -491,6 +641,8 @@ def _load_manifest(root: str) -> Dict[str, Any]:
         raise PluginError("package needs plugin API %r; this Nesti supports %d" % (data.get("nesti_plugin_api"), PLUGIN_API))
     if not isinstance(data.get("name"), str) or not NAME_RE.match(data["name"]):
         raise PluginError("%s name must match %s" % (MANIFEST, NAME_RE.pattern))
+    if "version" in data and not (isinstance(data["version"], str) and SEMVER_RE.fullmatch(data["version"])):
+        raise PluginError("%s version must be a stable semantic version X.Y.Z, e.g. \"1.0.0\"" % MANIFEST)
     compose = data.get("compose")
     if compose is not None:
         _package_path(root, compose, "compose")
@@ -1127,7 +1279,7 @@ def cmd_install(paths: Paths, docker: Docker, url: str, ref: Optional[str], trus
     source = normalize_source(url)
     with _locked(paths):
         registry = load_registry(paths)
-        scratch, checkout, sha = _fetch(paths, url, ref)
+        scratch, checkout, sha, tag_version = _fetch(paths, url, ref)
         if ref is None:
             ref = sha
         try:
@@ -1160,7 +1312,7 @@ def cmd_install(paths: Paths, docker: Docker, url: str, ref: Optional[str], trus
             _write_bindings_template(paths, name, info)
             registry["packages"][name] = {
                 "kind": info["kind"], "url": url, "source": source, "ref": ref, "sha": sha,
-                "installed_at": _now(), "enabled": False,
+                "version": _package_version(info, tag_version), "installed_at": _now(), "enabled": False,
                 "trusted_sha": sha if info["kind"] == "service" else None,
                 "skills": info["skills"], "service": {"project": _project(name)} if info["kind"] == "service" else None,
                 "bindings": [], "subscriptions": [], "error": None,
@@ -1437,17 +1589,18 @@ def cmd_update(paths: Paths, docker: Docker, name: str, ref: Optional[str], trus
         registry = load_registry(paths)
         record = _record(registry, name)
         old_sha = record["sha"]
-        scratch, checkout, sha = _fetch(paths, record["url"], ref)
+        scratch, checkout, sha, tag_version = _fetch(paths, record["url"], ref)
         if ref is None:
             ref = sha
         try:
+            info = inspect_package(checkout, record["source"])
+            version = _package_version(info, tag_version)
             if sha == old_sha:
-                if ref != record["ref"]:
-                    record["ref"] = ref
+                if ref != record["ref"] or version != record.get("version"):
+                    record.update(ref=ref, version=version)
                     _save(paths, registry, enabling=record["enabled"])
                 print("%s is already at %s (ref %s); nothing to update." % (name, sha, ref))
                 return
-            info = inspect_package(checkout, record["source"])
             if info["name"] != name or info["kind"] != record["kind"]:
                 raise PluginError("revision %s is the %s package %r, not the %s package %r"
                                   % (sha, info["kind"], info["name"], record["kind"], name))
@@ -1487,8 +1640,8 @@ def cmd_update(paths: Paths, docker: Docker, name: str, ref: Optional[str], trus
                 _save(paths, registry)
                 raise
             record["enabled"] = True
-        record.update(ref=ref, sha=sha, skills=info["skills"], bindings=bindings, subscriptions=subscriptions,
-                      context_digest=digest, error=None, updated_at=_now(),
+        record.update(ref=ref, sha=sha, version=version, skills=info["skills"], bindings=bindings,
+                      subscriptions=subscriptions, context_digest=digest, error=None, updated_at=_now(),
                       trusted_sha=sha if record["kind"] == "service" else None)
         _save(paths, registry, enabling=record["enabled"])
         _rmtree(paths.package(name, old_sha))
@@ -1544,6 +1697,7 @@ def cmd_list(paths: Paths, docker: Docker) -> None:
         print("%s  %s  %s" % (name, record["kind"], "enabled" if record["enabled"] else "disabled"))
         print("  source:   %s" % record["source"])
         print("  revision: %s (ref %s)" % (record["sha"], record["ref"]))
+        print("  version:  %s" % version_text(record))
         bound = dict((b["skill"], b["phases"]) for b in record.get("bindings", []))
         for skill in record.get("skills", []):
             notes = (["main"] if skill.get("main") else []) + bound.get(skill["name"], [])
@@ -1556,6 +1710,25 @@ def cmd_list(paths: Paths, docker: Docker) -> None:
         note = stale_note(paths, registry, name)
         if note:
             print("  stale:    %s" % note)
+
+
+def cmd_outdated(paths: Paths) -> int:
+    """Print each package's update status and exact upgrade command; 0 current, EXIT_AVAILABLE updates, 1 a failed check."""
+    results = check_updates(paths)
+    if not results:
+        print("No plugins installed.")
+        return 0
+    for result in results:
+        if result["status"] == "outdated":
+            print("%s: %s -> %s" % (result["name"], result["installed"], result["available"]))
+            print("  upgrade: %s" % result["command"])
+        elif result["status"] == "failed":
+            print("%s: update check failed: %s" % (result["name"], result["reason"]))
+        else:
+            print("%s: up to date (%s)" % (result["name"], result["installed"]))
+    if any(r["status"] == "failed" for r in results):
+        return 1
+    return EXIT_AVAILABLE if any(r["status"] == "outdated" for r in results) else 0
 
 
 def plugin_overview(paths: Paths) -> List[Dict[str, Any]]:
@@ -1598,6 +1771,8 @@ def _parser() -> argparse.ArgumentParser:
     for command, text in (("enable", "activate"), ("disable", "deactivate"), ("remove", "uninstall (keeps settings)")):
         sub.add_parser(command, help=text).add_argument("name")
     sub.add_parser("list", help="show installed packages")
+    sub.add_parser("outdated", help="check each package's repository for a newer version; never upgrades "
+                   "(exit 0: up to date, 3: updates available, 1: a check failed)")
     settings = sub.add_parser("settings", help="show a plugin's settings, or set one "
                              "(also: nesti /<name> [settings | <value> | <KEY> <value>])")
     settings.add_argument("name")
@@ -1613,7 +1788,7 @@ def default_root() -> str:
 
 def main(argv: Optional[List[str]] = None, root: Optional[str] = None, runner: Optional[Runner] = None,
          compose: Optional[List[str]] = None) -> int:
-    """CLI entry: 0 ok, 1 failed operation, 2 usage error."""
+    """CLI entry: 0 ok, 1 failed operation, 2 usage error, 3 updates available (``outdated``)."""
     parser = _parser()
     try:
         args = parser.parse_args(argv)
@@ -1623,6 +1798,7 @@ def main(argv: Optional[List[str]] = None, root: Optional[str] = None, runner: O
         parser.print_help(sys.stderr)
         return 2
     paths, docker = Paths(root or default_root()), Docker(runner, compose)
+    status = 0
     try:
         if args.command == "install":
             cmd_install(paths, docker, args.repo_url, args.ref, args.trust)
@@ -1630,6 +1806,8 @@ def main(argv: Optional[List[str]] = None, root: Optional[str] = None, runner: O
             cmd_update(paths, docker, args.name, args.ref, args.trust)
         elif args.command == "list":
             cmd_list(paths, docker)
+        elif args.command == "outdated":
+            status = cmd_outdated(paths)
         elif args.command == "settings" and args.first is None:
             cmd_settings(paths, args.name)
         elif args.command == "settings":
@@ -1640,14 +1818,14 @@ def main(argv: Optional[List[str]] = None, root: Optional[str] = None, runner: O
             cmd_set(paths, docker, args.name, value, key, prompted)
         else:
             {"enable": cmd_enable, "disable": cmd_disable, "remove": cmd_remove}[args.command](paths, docker, args.name)
-        if args.command != "list" and not (args.command == "settings" and args.first is None):
+        if args.command not in ("list", "outdated") and not (args.command == "settings" and args.first is None):
             _print_stale(paths)
     except PluginError as exc:
         print("nesti /plugin: error: %s" % exc, file=sys.stderr)
         return 2 if isinstance(exc, UsageError) else 1
     except KeyboardInterrupt:
         return 130
-    return 0
+    return status
 
 
 if __name__ == "__main__":
