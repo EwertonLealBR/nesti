@@ -45,7 +45,7 @@ def _client():
 
 def _base(kind: str) -> dict:
     return {"t": time.time(), "kind": kind,
-            "project": os.environ.get("GITLAB_PROJECT_PATH", ""), **_run}
+            "project": os.environ.get("NESTI_GITLAB_REPOSITORY", ""), **_run}
 
 
 def _emit(event: dict) -> None:

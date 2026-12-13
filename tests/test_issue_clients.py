@@ -24,9 +24,9 @@ sys.path.insert(0, str(REPO))
 
 import requests
 
-os.environ["GITLAB_URL"] = "https://gitlab.test"
-os.environ["GITLAB_TOKEN"] = "t"
-os.environ["GITLAB_PROJECT_PATH"] = "ai/hello-world"
+os.environ["NESTI_GITLAB_URL"] = "https://gitlab.test"
+os.environ["NESTI_GITLAB_TOKEN"] = "t"
+os.environ["NESTI_GITLAB_REPOSITORY"] = "ai/hello-world"
 os.environ["NESTI_ISSUE_LABEL"] = "nesti"
 os.environ["NESTI_GITHUB_REPOSITORY"] = "acme/shop"
 os.environ["NESTI_GITHUB_TOKEN"] = "t"
@@ -609,7 +609,7 @@ def client_binding() -> None:
                   "a bound GitHub client targets the repository's default branch, fetched once")
         forge.bind_client("https://gitlab.test/ai/hello-world.git")
         check(forge.kind() == "gitlab" and forge.identity() == "gitlab.test/ai/hello-world",
-              "a GITLAB_URL-host remote binds to GitLab")
+              "a NESTI_GITLAB_URL-host remote binds to GitLab")
 
         def refusal(remote: str) -> str:
             forge.bind_client(remote)
@@ -620,24 +620,24 @@ def client_binding() -> None:
             return ""
 
         error = refusal("https://example.org/a/b.git")
-        check("on example.org, not on NESTI_GITHUB_URL's github.com or GITLAB_URL's gitlab.test" in error
+        check("on example.org, not on NESTI_GITHUB_URL's github.com or NESTI_GITLAB_URL's gitlab.test" in error
               and "nesti mcp" in error, "a remote on neither forge's host is refused")
         check("not a namespace/project path" in refusal("https://github.com/acme/*"),
               "a wildcard GitHub remote is refused (no Redis glob)")
         with patch.dict(os.environ):
-            del os.environ["GITLAB_URL"]
+            del os.environ["NESTI_GITLAB_URL"]
             forge.bind_client("https://github.com/acme/shop")
             check(forge.kind() == "github" and forge.identity() == "github.com/acme/shop",
-                  "a GitHub-only environment (no GITLAB_URL) binds a github remote")
-            os.environ["GITLAB_URL"] = "https://gitlab.test"
+                  "a GitHub-only environment (no NESTI_GITLAB_URL) binds a github remote")
+            os.environ["NESTI_GITLAB_URL"] = "https://gitlab.test"
             del os.environ["NESTI_GITHUB_TOKEN"]
-            check("on github.com, not on GITLAB_URL's gitlab.test" in refusal("https://github.com/acme/shop"),
+            check("on github.com, not on NESTI_GITLAB_URL's gitlab.test" in refusal("https://github.com/acme/shop"),
                   "without NESTI_GITHUB_TOKEN a github remote keeps the GitLab-only refusal")
             os.environ["NESTI_GITHUB_TOKEN"] = "t"
-            os.environ["GITLAB_TOKEN"] = "your_gitlab_personal_access_token_here"
+            os.environ["NESTI_GITLAB_TOKEN"] = "your_gitlab_personal_access_token_here"
             error = refusal("https://gitlab.test/ai/hello-world.git")
-            check("on gitlab.test, not on NESTI_GITHUB_URL's github.com" in error and "GITLAB_URL" not in error,
-                  "a placeholder GITLAB_TOKEN never binds GitLab (clean refusal, not a later 401)")
+            check("on gitlab.test, not on NESTI_GITHUB_URL's github.com" in error and "NESTI_GITLAB_URL" not in error,
+                  "a placeholder NESTI_GITLAB_TOKEN never binds GitLab (clean refusal, not a later 401)")
     finally:
         forge._bound = None
 

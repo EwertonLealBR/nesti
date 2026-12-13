@@ -392,6 +392,11 @@ for before, after, label in (
         (b"GITLAB_ISSUE_LABEL=x\n", b"NESTI_ISSUE_LABEL=x\n", "no NESTI_FORGE: the GitLab label moves"),
         (b"NESTI_ISSUE_LABEL=y\nGITLAB_ISSUE_LABEL=x\n", b"NESTI_ISSUE_LABEL=y\n",
          "an existing NESTI_ISSUE_LABEL wins; the old key is dropped"),
+        (b"X=1\nGITLAB_PROJECT_PATH=g/p\r\nGITLAB_URL=https://gl\nGITLAB_SSL_VERIFY=true\nMY_GITLAB_TOKEN=t\n",
+         b"X=1\nNESTI_GITLAB_REPOSITORY=g/p\r\nNESTI_GITLAB_URL=https://gl\nNESTI_GITLAB_SSL_VERIFY=true\nMY_GITLAB_TOKEN=t\n",
+         "GitLab keys renamed in place; CRLF, look-alikes kept"),
+        (b"GITLAB_TOKEN=old\nNESTI_GITLAB_TOKEN=new\n", b"NESTI_GITLAB_TOKEN=new\n",
+         "an existing NESTI_GITLAB_TOKEN wins; the old key is dropped"),
         (b"X=1\nNESTI_ANTIGRAVITY_MODEL=gemini-3-pro-preview\r\nY=2\n", b"X=1\nNESTI_ANTIGRAVITY_MODEL=\r\nY=2\n",
          "the old Antigravity model default is cleared; CRLF and other lines kept"),
         (b"NESTI_ANTIGRAVITY_MODEL= \"gemini-3-pro-preview\" ", b"NESTI_ANTIGRAVITY_MODEL=",
@@ -402,6 +407,11 @@ for before, after, label in (
 env_file.write_bytes(b"NESTI_ANTIGRAVITY_MODEL='gemini-3-pro-preview'\n")
 check(nu.migrate_env(str(migrate_root)) == ["Cleared the old Antigravity model default (.env); agy picks its own model."]
       and env_file.read_bytes() == b"NESTI_ANTIGRAVITY_MODEL=\n", "one message for the cleared Antigravity model")
+env_file.write_bytes(b"GITLAB_USE_SSH=true\nGITLAB_DEFAULT_BRANCH=main\n")
+check(nu.migrate_env(str(migrate_root)) == ["Renamed GITLAB_USE_SSH to NESTI_GITLAB_USE_SSH (.env).",
+                                             "Renamed GITLAB_DEFAULT_BRANCH to NESTI_GITLAB_DEFAULT_BRANCH (.env)."]
+      and env_file.read_bytes() == b"NESTI_GITLAB_USE_SSH=true\nNESTI_GITLAB_DEFAULT_BRANCH=main\n",
+      "one message per renamed GitLab key")
 env_file.unlink()
 check(nu.migrate_env(str(migrate_root)) == [] and not env_file.exists(), "missing .env: no-op, not created")
 

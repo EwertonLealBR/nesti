@@ -215,8 +215,8 @@ List a provider's models with `nesti /provider models <name>`; pick one with `ne
 
 <table>
   <tr>
-    <td width="50%" valign="top"><img src="assets/usage.svg" width="100%" alt="Nesti interactive" /></td>
-    <td width="50%" valign="top"><img src="assets/menu.svg" width="100%" alt="Nesti usage CLI showing Claude and Antigravity quota bars, remaining percentages and reset countdowns" /></td>
+    <td width="50%" valign="top"><img src="assets/menu.svg" width="100%" alt="Nesti interactive" /></td>
+    <td width="50%" valign="top"><img src="assets/usage.svg" width="100%" alt="Nesti usage CLI showing Claude and Antigravity quota bars, remaining percentages and reset countdowns" /></td>
   </tr>
   <tr>
     <td colspan="2"><img src="assets/filter-models.svg" width="85%" alt="OpenRouter models" /></td>
@@ -246,7 +246,7 @@ Set its level with `nesti /ponytail lite|full|ultra|off`; `nesti /ponytail setti
 
 See [`.env.example`](.env.example):
 
-- Required: `GITLAB_URL`, `GITLAB_TOKEN`, `GITLAB_PROJECT_PATH` (with
+- Required: `NESTI_GITLAB_URL`, `NESTI_GITLAB_TOKEN`, `NESTI_GITLAB_REPOSITORY` (with
   `NESTI_FORGE=github`: `NESTI_GITHUB_REPOSITORY`, `NESTI_GITHUB_TOKEN`) and
   at least one usable LLM provider.
 - `NESTI_PROVIDER_PRIORITY` sets the initial provider order.

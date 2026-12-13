@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="571" height="373" viewBox="0 0 571 373" role="img" aria-label="Nesti host menu: nesti-orchestrator is running; Plugins: Checking plugins for updates…; ponytail enabled (selected), pr-reviewer enabled; Providers: Provider status, Provider priority, Log in to a provider, Log out of a provider, Usage and quota; Project: Statistics page, Architecture page, Rebuild conventions (Laravel Boost; calls an LLM), Exit">
+<svg xmlns="http://www.w3.org/2000/svg" width="571" height="360" viewBox="0 0 571 373" role="img" aria-label="Nesti host menu: nesti-orchestrator is running; Plugins: Checking plugins for updates…; ponytail enabled (selected), pr-reviewer enabled; Providers: Provider status, Provider priority, Log in to a provider, Log out of a provider, Usage and quota; Project: Statistics page, Architecture page, Rebuild conventions (Laravel Boost; calls an LLM), Exit">
   <defs>
-    <clipPath id="window"><rect width="571" height="373"/></clipPath>
+    <clipPath id="window"><rect width="571" height="360"/></clipPath>
   </defs>
   <g clip-path="url(#window)">
-    <rect width="571" height="373" fill="#272727"/>
+    <rect width="571" height="360" fill="#1C1E20"/>
     <rect width="571" height="17" fill="#242f38"/>
     <rect width="571" height="1" fill="#1c1e20"/>
     <rect y="17" width="571" height="16" fill="#121212"/>

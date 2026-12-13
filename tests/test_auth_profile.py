@@ -21,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-for _name, _value in (("GITLAB_URL", "https://gitlab.test"), ("GITLAB_PROJECT_PATH", "acme/estate"),
+for _name, _value in (("NESTI_GITLAB_URL", "https://gitlab.test"), ("NESTI_GITLAB_REPOSITORY", "acme/estate"),
                       ("REDIS_URL", "redis://127.0.0.1:1/0")):
     os.environ.setdefault(_name, _value)
 for _name in ("NESTI_FRONTEND", "NESTI_FORGE", "NESTI_APP_MODE"):

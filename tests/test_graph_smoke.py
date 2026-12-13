@@ -41,8 +41,8 @@ os.environ["REDIS_URL"] = "redis://127.0.0.1:1/0"   # unreachable → memory fal
 os.environ["MAX_CODE_RETRIES"] = "2"                 # → max_attempts = 3
 os.environ["NESTI_STACK"] = "auto"                   # exercise real detection
 os.environ["NESTI_RERANKER_ENABLED"] = "false"
-os.environ["GITLAB_URL"] = "https://gitlab.test"       # scopes Redis keys (forge.identity)
-os.environ["GITLAB_PROJECT_PATH"] = "ai/hello-world"
+os.environ["NESTI_GITLAB_URL"] = "https://gitlab.test"       # scopes Redis keys (forge.identity)
+os.environ["NESTI_GITLAB_REPOSITORY"] = "ai/hello-world"
 os.environ.pop("TELEGRAM_BOT_TOKEN", None)
 os.environ.pop("TELEGRAM_CHAT_ID", None)
 os.environ.pop("DEEPSEEK_API_KEY", None)
@@ -2068,9 +2068,9 @@ finally:
 
 # ═════ Scenario 12d: GitLab Issues intake (label state model) ═════
 print("\n── Scenario 12d: GitLabIssuesClient intake ──")
-os.environ["GITLAB_URL"] = "https://gitlab.test"
-os.environ["GITLAB_TOKEN"] = "t"
-os.environ["GITLAB_PROJECT_PATH"] = "ai/hello-world"
+os.environ["NESTI_GITLAB_URL"] = "https://gitlab.test"
+os.environ["NESTI_GITLAB_TOKEN"] = "t"
+os.environ["NESTI_GITLAB_REPOSITORY"] = "ai/hello-world"
 os.environ["NESTI_ISSUE_LABEL"] = "nesti"
 import gitlab_issues_client as gic  # noqa: E402
 
@@ -3598,9 +3598,9 @@ with tempfile.TemporaryDirectory(prefix="nesti-s35-") as s35:
 
     from gitlab_client import GitLabClient  # noqa: E402
     _bare = _git.Repo.init(Path(s35, "origin.git"), bare=True)
-    with patch.dict(os.environ, {"GITLAB_URL": "https://gitlab.test", "GITLAB_TOKEN": "t",
-                                 "GITLAB_USE_SSH": "true", "GITLAB_REPO_SSH": str(Path(s35, "origin.git")),
-                                 "GITLAB_DEFAULT_BRANCH": "main"}):
+    with patch.dict(os.environ, {"NESTI_GITLAB_URL": "https://gitlab.test", "NESTI_GITLAB_TOKEN": "t",
+                                 "NESTI_GITLAB_USE_SSH": "true", "NESTI_GITLAB_REPO_SSH": str(Path(s35, "origin.git")),
+                                 "NESTI_GITLAB_DEFAULT_BRANCH": "main"}):
         _first_clone = GitLabClient().clone(str(Path(s35, "first")))
         check(_first_clone.active_branch.name == "main" and len(list(_bare.iter_commits("main"))) == 1,
               "an empty repository gets one empty commit on main and the clone sits on main")
@@ -3618,9 +3618,9 @@ _G0B_TOKEN = "glpat-G0bSecretToken"
 
 def _g0b_env(root, ssh):
     """HTTPS mode clones file://<root>/acme/shop.git; SSH mode clones the same bare path directly."""
-    return {"GITLAB_URL": f"file://{root}", "GITLAB_TOKEN": _G0B_TOKEN, "GITLAB_PROJECT_PATH": "acme/shop",
-            "GITLAB_USE_SSH": str(ssh).lower(), "GITLAB_REPO_SSH": str(Path(root, "acme", "shop.git")),
-            "GITLAB_DEFAULT_BRANCH": "main"}
+    return {"NESTI_GITLAB_URL": f"file://{root}", "NESTI_GITLAB_TOKEN": _G0B_TOKEN, "NESTI_GITLAB_REPOSITORY": "acme/shop",
+            "NESTI_GITLAB_USE_SSH": str(ssh).lower(), "NESTI_GITLAB_REPO_SSH": str(Path(root, "acme", "shop.git")),
+            "NESTI_GITLAB_DEFAULT_BRANCH": "main"}
 
 
 def _g0b_setup(root):
@@ -3673,8 +3673,8 @@ with tempfile.TemporaryDirectory(prefix="nesti-g0b-") as _root, \
 
 # G0b item 2: the auth header goes through the per-call environment; git error text is redacted.
 import git_auth  # noqa: E402
-with patch.dict(os.environ, {"GITLAB_URL": "https://gitlab.test", "GITLAB_TOKEN": _G0B_TOKEN,
-                             "GITLAB_USE_SSH": "false"}):
+with patch.dict(os.environ, {"NESTI_GITLAB_URL": "https://gitlab.test", "NESTI_GITLAB_TOKEN": _G0B_TOKEN,
+                             "NESTI_GITLAB_USE_SSH": "false"}):
     _gl = gitlab_client.GitLabClient()
 _basic = base64.b64encode(f"oauth2:{_G0B_TOKEN}".encode()).decode()
 _header = f"Authorization: Basic {_basic}"
@@ -4432,7 +4432,7 @@ try:
     check(forge.path() == "Group/Proj"
           and forge.identity() == "gitlab.test/group/proj"
           and gic.GitLabIssuesClient().project_path == "Group/Proj",
-          "a bound client acts on its remote's project, not GITLAB_PROJECT_PATH")
+          "a bound client acts on its remote's project, not NESTI_GITLAB_REPOSITORY")
     with patch("forge.requests.get") as _get:
         _get.return_value.json.return_value = {"default_branch": "develop"}
         check(gitlab_client.GitLabClient().default_branch == "develop",

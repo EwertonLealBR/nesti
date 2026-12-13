@@ -48,6 +48,10 @@ LEGACY_CHATGPT, CHATGPT = b"chatgpt-plus", b"chatgpt"
 PRIORITY_RE = re.compile(br"(NESTI_(?:CONSUMER|PROVIDER)_PRIORITY=)(.*?)(\r?\n?)")
 # Old setting names in .env move to the current ones once.
 LEGACY_PRIORITY_KEY, PRIORITY_KEY = b"NESTI_CONSUMER_PRIORITY=", b"NESTI_PROVIDER_PRIORITY="
+LEGACY_GITLAB_KEYS = tuple((b"GITLAB_%s=" % old, b"NESTI_GITLAB_%s=" % new) for old, new in (
+    (b"PROJECT_PATH", b"REPOSITORY"), (b"URL", b"URL"), (b"TOKEN", b"TOKEN"), (b"USE_SSH", b"USE_SSH"),
+    (b"REPO_SSH", b"REPO_SSH"), (b"REPO_HTTPS", b"REPO_HTTPS"), (b"DEFAULT_BRANCH", b"DEFAULT_BRANCH"),
+    (b"SSL_VERIFY", b"SSL_VERIFY")))
 LABEL_KEY = b"NESTI_ISSUE_LABEL="
 LEGACY_LABEL_KEYS = ((b"gitlab", b"GITLAB_ISSUE_LABEL="), (b"github", b"NESTI_GITHUB_ISSUE_LABEL="))
 # The Cloud Code era's Antigravity default; agy rejects it, so an unchanged default is cleared once.
@@ -391,7 +395,10 @@ def migrate_env(root: str) -> List[str]:
 
     NESTI_CONSUMER_PRIORITY becomes NESTI_PROVIDER_PRIORITY (chatgpt-plus → chatgpt in it), the
     forge's GITLAB_ISSUE_LABEL / NESTI_GITHUB_ISSUE_LABEL becomes NESTI_ISSUE_LABEL, and the old
-    NESTI_ANTIGRAVITY_MODEL default (gemini-3-pro-preview) is cleared. Returns one message per
+    NESTI_ANTIGRAVITY_MODEL default (gemini-3-pro-preview) is cleared, and each GITLAB_* connection
+    key (GITLAB_PROJECT_PATH → NESTI_GITLAB_REPOSITORY, GITLAB_URL → NESTI_GITLAB_URL,
+    GITLAB_SSL_VERIFY → NESTI_GITLAB_SSL_VERIFY, …) gets its
+    NESTI_GITLAB_* name; an existing new key wins and the old line is dropped. Returns one message per
     change; [] when .env is missing or already current.
     """
     path = os.path.join(root, ".env")
@@ -429,6 +436,20 @@ def migrate_env(root: str) -> List[str]:
         if len(kept) != len(lines):
             lines = kept
             messages.append("Removed %s (.env)." % legacy[:-1].decode())
+    for legacy, current in LEGACY_GITLAB_KEYS:
+        keep_new = any(line.startswith(current) for line in lines)
+        kept, renamed_key = [], False
+        for line in lines:
+            if not line.startswith(legacy):
+                kept.append(line)
+            elif not keep_new and not renamed_key:
+                kept.append(current + line[len(legacy):])
+                renamed_key = True
+        if renamed_key:
+            messages.append("Renamed %s to %s (.env)." % (legacy[:-1].decode(), current[:-1].decode()))
+        elif len(kept) != len(lines):
+            messages.append("Removed %s (.env)." % legacy[:-1].decode())
+        lines = kept
     cleared = False
     for index, line in enumerate(lines):
         match = OLD_ANTIGRAVITY_MODEL_RE.fullmatch(line)
