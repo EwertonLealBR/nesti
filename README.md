@@ -56,7 +56,7 @@ touching your team's real issue tracker (Jira, Redmine, Trello).
 
 Write the issue in English and add the opt-in label (`NESTI_ISSUE_LABEL`,
 default `nesti`). See
-[ISSUE_GUIDELINE.md](ISSUE_GUIDELINE.md) for examples.
+[ISSUE_GUIDELINE.md](docs/ISSUE_GUIDELINE.md) for examples.
 
 Nesti locks the issue with `<label>::in-progress`; add `<label>::pause` to
 pause it. On success it removes the lock, posts the MR/PR link
@@ -171,7 +171,7 @@ Set `NESTI_FORGE=github` and fill the `NESTI_GITHUB_*` block of `.env.example`:
 - Token: fine-grained PAT for the one repository with Contents, Issues and Pull
   requests RW plus Metadata R (Variables RW optional, for the second-poller check).
 - Only issues by repository owners, members or collaborators are picked up
-  ([ISSUE_GUIDELINE.md](ISSUE_GUIDELINE.md#on-github)); the issue closes when
+  ([ISSUE_GUIDELINE.md](docs/ISSUE_GUIDELINE.md#on-github)); the issue closes when
   the Pull Request opens.
 - Rollback: set `NESTI_FORGE=gitlab` and recreate the containers.
 
