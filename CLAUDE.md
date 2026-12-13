@@ -80,9 +80,13 @@ scripts/                     oauth.py (`nesti` CLI), nesti (host launcher), fetc
                              and NESTI_PLUGIN_CONTEXT (other packages' skills); enable recreates, list flags stale;
                              `nesti /<name> settings|<value>|<KEY> <value>` shows/switches a native plugin's declared
                              settings (one `args` for a plain skill package); secrets only via `-`; a `model`
-                             setting takes an ID from Nesti's OpenRouter catalog (checked through nesti-orchestrator)
+                             setting takes an ID from Nesti's OpenRouter catalog (checked through nesti-orchestrator);
+                             records the installed version (manifest `version` X.Y.Z, else nearest ancestor vX.Y.Z
+                             tag, else unknown); `outdated` (git ls-remote, non-interactive, timed): latest vX.Y.Z
+                             tag, else default-branch HEAD → upgrade command, exit 3; never upgrades itself
                              nesti_menu.py: argument-less host `nesti` on a TTY → Textual menu
-                             (./.venv only, Python 3.9+, requirements-host.txt); every action re-runs scripts/nesti
+                             (./.venv only, Python 3.9+, requirements-host.txt); every action re-runs scripts/nesti;
+                             a background update check flags outdated plugins, "Update to …" runs after confirmation
                              nesti_update.py: host `nesti update [--check]` (Python 3.6+ stdlib) → ff-only to the latest
                              GitHub Release tag, then rebuild/restart/.venv; launcher notice cached in state/update-check.json
 skills/, templates/          vendored doc corpus (primevue/mantine/laravel/practices),

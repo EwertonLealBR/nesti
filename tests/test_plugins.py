@@ -1036,6 +1036,166 @@ for failing_command in ("up", "ps", "stop", "network"):
           and (failing_command != "stop" or "service still running" in err.getvalue()),
           "activation failure cleanup and state diagnostics remain intact for %s" % failing_command)
 
+# ---------------------------------------------------------------------------
+print("\n[12b] Plugin versions and update checks (local repositories, fake ls-remote output)")
+VROOT = BASE / "versions"
+VPATHS = np.Paths(str(VROOT))
+
+
+def vrun(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = np.main(list(argv), root=str(VROOT), runner=FAKE, compose=["docker", "compose"])
+    return code, out.getvalue(), err.getvalue()
+
+
+def vrecord(name):
+    return json.loads(Path(VPATHS.registry).read_text())["packages"][name]
+
+
+skill_manifest = {"schema_version": 1, "name": "native", "nesti_plugin_api": 1,
+                  "skills": [{"name": "native", "path": "skills/native/SKILL.md", "phases": ["plan"]}]}
+MDIR = BASE / "manifest-versions"
+(MDIR / "skills" / "native").mkdir(parents=True)
+(MDIR / "skills" / "native" / "SKILL.md").write_text("Native.\n")
+for value, valid in (("1.0.0", True), ("0.10.2", True), ("v1.0.0", False), ("1.0", False), ("01.0.0", False),
+                     ("1.0.0-rc1", False), (1, False), (None, False)):
+    (MDIR / "nesti-plugin.json").write_text(json.dumps(dict(skill_manifest, version=value)))
+    try:
+        accepted = np._load_manifest(str(MDIR))["version"] == value
+    except np.PluginError:
+        accepted = False
+    check(accepted == valid, "manifest version %r is %s" % (value, "accepted" if valid else "rejected"))
+
+NATIVE = BASE / "native-versioned"
+native_sha = commit(NATIVE, {"nesti-plugin.json": json.dumps(dict(skill_manifest, version="1.2.0")),
+                             "skills/native/SKILL.md": "Native.\n"}, tag="v1.0.0")
+TAGGED = BASE / "tagged"
+tagged1 = commit(TAGGED, {"skills/tagged/SKILL.md": "One.\n"}, tag="v1.0.0")
+tagged2 = commit(TAGGED, {"skills/tagged/SKILL.md": "Two.\n"})
+git(TAGGED, "tag", "-a", "v1.1.0", "-m", "annotated")
+commit(TAGGED, {"skills/tagged/SKILL.md": "Three.\n"}, tag="v2.0.0-rc1")
+tagged_head = commit(TAGGED, {"skills/tagged/SKILL.md": "Four.\n"})
+UNTAGGED = BASE / "untagged"
+untagged1 = commit(UNTAGGED, {"skills/untagged/SKILL.md": "Plain.\n"})
+code, _, err = vrun("install", str(NATIVE))
+check(code == 0 and vrecord("native")["version"] == {"value": "1.2.0", "source": "manifest", "exact": True},
+      "the native manifest version is recorded, ahead of an ancestor tag: %s" % err.strip())
+vrun("install", str(TAGGED), "--ref", "v1.0.0")
+check(vrecord("tagged")["version"] == {"value": "v1.0.0", "source": "tag", "exact": True},
+      "install at a tag records that tag as exact")
+vrun("update", "tagged", "--ref", "v1.1.0")
+check(vrecord("tagged")["version"] == {"value": "v1.1.0", "source": "tag", "exact": True}
+      and vrecord("tagged")["sha"] == tagged2, "update to an annotated tag records it as exact")
+vrun("update", "tagged")
+check(vrecord("tagged")["version"] == {"value": "v1.1.0", "source": "tag", "exact": False}
+      and vrecord("tagged")["sha"] == tagged_head,
+      "a commit after the tag records the nearest stable ancestor tag, not exact; a release candidate never counts")
+vrun("install", str(UNTAGGED))
+check(vrecord("untagged")["version"] is None, "a repository without stable tags records no version")
+code, out, _ = vrun("list")
+check(code == 0 and "version:  1.2.0" in out and "version:  %s (after v1.1.0)" % tagged_head[:7] in out
+      and "version:  %s (version unknown)" % untagged1[:7] in out, "list shows each installed version offline")
+old = json.loads(Path(VPATHS.registry).read_text())
+del old["packages"]["tagged"]["version"]
+np._write_json(VPATHS.registry, old)
+check(np.version_text(vrecord("tagged")) == "%s (version unknown)" % tagged_head[:7],
+      "a record from before versions is unknown")
+code, out, _ = vrun("update", "tagged", "--ref", tagged_head)
+check(code == 0 and "nothing to update" in out and vrecord("tagged")["version"]["value"] == "v1.1.0",
+      "updating to the installed commit fills in the version of an old record")
+
+H, T1, T9, T10, TAG10, PEEL10 = "1" * 40, "2" * 40, "3" * 40, "4" * 40, "5" * 40, "6" * 40
+listing = ("%s\tHEAD\n%s\trefs/tags/v1.0.0\n%s\trefs/tags/v1.9.0\n%s\trefs/tags/v1.10.0\n%s\trefs/tags/v1.10.0^{}\n"
+           "%s\trefs/tags/v2.0.0-rc1\n%s\trefs/tags/latest\n%s\trefs/remotes/origin/HEAD\n"
+           % (H, T1, T9, TAG10, PEEL10, T10, T10, T10))
+head, tags = np.parse_ls_remote(listing)
+check(head == H and tags == {"v1.0.0": T1, "v1.9.0": T9, "v1.10.0": PEEL10},
+      "ls-remote parsing: exact HEAD, stable tags only, an annotated tag's commit from its peeled line")
+
+
+def status_of(version, sha=T1, remote_tags=None, remote_head=H):
+    record = {"sha": sha, "version": version}
+    return np.update_status("pkg", record, remote_head, tags if remote_tags is None else remote_tags)
+
+
+def tag_version(value, exact=True):
+    return {"value": value, "source": "tag", "exact": exact}
+
+
+manifest_version = {"value": "1.0.0", "source": "manifest", "exact": True}
+newer = status_of(tag_version("v1.9.0"))
+check(newer["status"] == "outdated" and newer["available"] == newer["ref"] == "v1.10.0"
+      and newer["command"] == "nesti /plugin update pkg --ref v1.10.0",
+      "a newer tag is an update, compared numerically (v1.10.0 > v1.9.0)")
+check(status_of(tag_version("v1.10.0"))["status"] == "current", "the latest tag installed is current")
+check(status_of(tag_version("v1.10.0", exact=False), sha=T10)["status"] == "current"
+      and status_of(dict(manifest_version, value="2.0.0"))["status"] == "current",
+      "an installation ahead of the latest tag is current")
+check(status_of(manifest_version, remote_tags={"v1.0.0": T1})["status"] == "current"
+      and status_of(manifest_version, remote_tags={"v1.0.0": T1, "v1.0.1": T9})["status"] == "outdated",
+      "manifest 1.0.0 equals tag v1.0.0 and is below v1.0.1")
+unknown = status_of(None, sha=T10)
+check(unknown["status"] == "outdated" and unknown["installed"] == "%s (version unknown)" % T10[:7]
+      and status_of(None, sha=PEEL10)["status"] == "current",
+      "an unknown version is outdated unless it is the latest tag's commit")
+moved = status_of(None, remote_tags={})
+check(moved["status"] == "outdated" and moved["available"] == "new commits on the default branch (%s)" % H[:7]
+      and moved["ref"] is None and moved["command"] == "nesti /plugin update pkg"
+      and moved["target"] == "latest commit", "without tags a moved default branch is an update without --ref")
+check(status_of(tag_version("v1.0.0"), sha=H, remote_tags={})["status"] == "current",
+      "without tags the installed default branch HEAD is current")
+try:
+    status_of(None, remote_tags={}, remote_head=None)
+    no_head = False
+except np.PluginError:
+    no_head = True
+check(no_head, "a repository without HEAD or tags is a failed check, never current")
+
+with mock.patch.dict(os.environ, {"GIT_SSH_COMMAND": "ssh -i /keys/deploy"}):
+    check(np._ssh_command() == "ssh -i /keys/deploy -o BatchMode=yes", "the operator's ssh command is kept, plus BatchMode")
+with mock.patch.dict(os.environ, {"GIT_SSH": "/usr/bin/my-ssh-wrapper"}):
+    os.environ.pop("GIT_SSH_COMMAND", None)
+    check(np._ssh_command() is None, "a GIT_SSH wrapper program is left untouched")
+with mock.patch.object(np, "_ls_remote", return_value="%s\tHEAD\n" % H) as lister:
+    np.check_updates(VPATHS)
+seen_env = lister.call_args[0][1]
+check(seen_env["GIT_TERMINAL_PROMPT"] == "0" and seen_env["GIT_SSH_COMMAND"].endswith("-o BatchMode=yes"),
+      "the update check never prompts: no terminal credential prompt, ssh in batch mode")
+
+code, out, _ = vrun("outdated")
+check(code == 0 and out.count("up to date") == 3, "nothing new upstream: outdated exits 0: %s" % out.strip())
+git(TAGGED, "tag", "v1.2.0")
+untagged2 = commit(UNTAGGED, {"skills/untagged/SKILL.md": "Plain 2.\n"})
+code, out, _ = vrun("outdated")
+check(code == np.EXIT_AVAILABLE == 3 and "native: up to date (1.2.0)" in out
+      and "tagged: %s (after v1.1.0) -> v1.2.0\n  upgrade: nesti /plugin update tagged --ref v1.2.0" % tagged_head[:7] in out
+      and "untagged: %s (version unknown) -> new commits on the default branch (%s)\n  upgrade: nesti /plugin update untagged"
+      % (untagged1[:7], untagged2[:7]) in out,
+      "outdated prints installed -> available and the exact upgrade command, exit 3")
+check(vrecord("tagged")["sha"] == tagged_head and vrecord("untagged")["sha"] == untagged1, "outdated never upgrades")
+MOVED = BASE / "untagged-moved"
+UNTAGGED.rename(MOVED)
+code, out, _ = vrun("outdated")
+MOVED.rename(UNTAGGED)
+check(code == 1 and "untagged: update check failed: " in out and "untagged: up to date" not in out
+      and "\ntagged: " in out, "an unreachable repository is a failed check (exit 1), never up to date: %s" % out.strip())
+if os.name != "nt":
+    fake_bin = BASE / "slow-git-bin"
+    fake_bin.mkdir()
+    (fake_bin / "git").write_text('#!/bin/sh\n[ "$1" = ls-remote ] && sleep 30\nexit 1\n')
+    (fake_bin / "git").chmod(0o755)
+    started = time.monotonic()
+    with mock.patch.dict(os.environ, {"PATH": "%s%s%s" % (fake_bin, os.pathsep, os.environ["PATH"])}), \
+            mock.patch.object(np, "LS_REMOTE_TIMEOUT", 1):
+        results = np.check_updates(VPATHS)
+    check(all(r["status"] == "failed" and r["reason"] == "timed out after 1 s" for r in results)
+          and time.monotonic() - started < 10, "a hanging remote times out per package, its whole process group killed")
+code, _, _ = vrun("update", "tagged", "--ref", "v1.2.0")
+code2, _, _ = vrun("update", "untagged")
+code3, out, _ = vrun("outdated")
+check(code == code2 == 0 and code3 == 0 and out.count("up to date") == 3, "after the upgrades nothing is outdated")
+
 print("\n[13] Host menu actions and optional installer")
 ast.parse((REPO / "scripts" / "nesti_menu.py").read_text(), feature_version=(3, 9))
 
@@ -1117,10 +1277,11 @@ class Menu:
     """Drive nesti_menu.NestiMenu headless through Textual's Pilot; scripts/nesti is never run."""
 
     def __init__(self, entries=None, running=True, consumers=None, metadata=metadata_for, selected=None,
-                 capture_status=0, overview_error=None, capture=None):
+                 capture_status=0, overview_error=None, capture=None, updates=None, check=None):
         self.entries = [menu_entry] if entries is None else entries
         self.running, self.consumers, self.metadata, self.selected = running, consumers, metadata, selected
         self.capture_status, self.overview_error, self.capture = capture_status, overview_error, capture
+        self.updates, self.check, self.holding = [] if updates is None else updates, check, False
         self.launched, self.captured, self.notes = [], [], []
 
     def run(self, script):
@@ -1139,8 +1300,10 @@ class Menu:
             return self.app
 
         overview = dict(side_effect=self.overview_error) if self.overview_error else dict(return_value=self.entries)
+        updates = dict(side_effect=self.check) if self.check else dict(return_value=self.updates)
         with mock.patch.object(nm, "_orchestrator_running", return_value=self.running), \
                 mock.patch.object(np, "plugin_overview", **overview) as self.overview, \
+                mock.patch.object(np, "check_updates", **updates) as self.update_checks, \
                 mock.patch.object(nm, "_metadata", side_effect=self.metadata) as self.metadata_calls, \
                 mock.patch.object(nm, "_consumers", return_value=self.consumers), \
                 mock.patch.object(nm, "_selected_model", return_value=self.selected) as self.selected_calls, \
@@ -1164,7 +1327,7 @@ class Menu:
     def settled(self):
         """No worker or loading indicator is busy, except flows waiting for a dialog they opened."""
         stack = self.app.screen_stack
-        waiting = set()
+        waiting = {"check_updates"} if self.holding else set()
         if len(stack) > 1:
             waiting.add("open_action")
         if isinstance(stack[-1], nm.ModalScreen) and any(isinstance(s, (nm.ModelsScreen, nm.PriorityScreen))
@@ -1300,6 +1463,63 @@ menu = Menu(entries=[dict(menu_entry, settings=[dict(public, choices=None)])]).r
 check(menu.rejected and menu.launched == [(["/plugin", "settings", "multibox", "MODEL", "free/value"], None)],
       "free text is validated in place and only a valid value routes the declared key")
 
+tag_update = {"name": "multibox", "status": "outdated", "installed": "ebd8654 (version unknown)", "available": "v5.4.0",
+              "target": "v5.4.0", "ref": "v5.4.0", "command": "nesti /plugin update multibox --ref v5.4.0",
+              "reason": None}
+head_update = dict(tag_update, available="new commits on the default branch (2ffa773)", target="latest commit",
+                   ref=None, command="nesti /plugin update multibox")
+menu = Menu(updates=[tag_update]).run(scripted())
+texts = {nm._menu_key(value): text for value, _, text in menu.rows if value is not None}
+check(any(disabled and value is None and "Updates available: multibox → v5.4.0" in text for value, disabled, text in menu.rows)
+      and "update: ebd8654 (version unknown) → v5.4.0" in texts["multibox"]
+      and ("Plugin updates available: multibox → v5.4.0", "warning") in menu.notes and not menu.launched,
+      "an outdated plugin is flagged in a notice row, on its own row and in a warning, and nothing runs")
+menu = Menu(updates=[dict(tag_update, status="failed", reason="Permission denied (publickey).")]).run(scripted())
+check(not any("Updates available" in text for _, _, text in menu.rows)
+      and any("update check failed: Permission denied (publickey)." in text for _, _, text in menu.rows),
+      "a failed update check is shown on the plugin row, never as an update")
+for update, expected in ((tag_update, ["/plugin", "update", "multibox", "--ref", "v5.4.0"]),
+                         (head_update, ["/plugin", "update", "multibox"])):
+    for answer, acts in ((["n"], False), (["y"], True)):
+        async def update_plugin(menu, answer=answer):
+            await menu.choose("multibox")
+            dialog = await menu.screen(nm.ChoiceScreen)
+            menu.first = str(dialog.options[0][0])
+            await menu.pick(0)
+            confirm = await menu.screen(nm.ConfirmScreen)
+            menu.question = confirm.question
+            await menu.pilot.press(*answer)
+            await menu.idle()
+        menu = Menu(updates=[update]).run(update_plugin)
+        check(menu.first == "Update to %s" % update["target"] and update["command"] in menu.question
+              and menu.launched == ([(expected, None)] if acts else [])
+              and menu.update_checks.call_count == (2 if acts else 1),
+              "Update to %s needs an explicit Yes, then runs %s and checks again" % (update["target"], expected))
+gate = threading.Event()
+
+
+def slow_check(paths):
+    gate.wait(10)
+    return [tag_update]
+
+
+async def check_in_background(menu):
+    menu.before = [text for _, _, text in menu.rows]
+    await menu.choose("/stats")
+    await menu.idle()
+    menu.during = list(menu.launched)
+    gate.set()
+    menu.holding = False
+    await menu.idle()
+
+
+menu = Menu(check=slow_check)
+menu.holding = True
+menu.run(check_in_background)
+check(any("Checking plugins for updates" in text for text in menu.before) and menu.during == [(["/stats"], None)]
+      and any("Updates available" in text for _, _, text in menu.rows),
+      "the menu stays usable while the update check runs, then flags the update")
+
 menu = Menu(running=False).run(scripted())
 rows = {nm._menu_key(value): (disabled, text) for value, disabled, text in menu.rows if value is not None}
 check(all(rows[action][0] and nm.STOPPED_REASON in rows[action][1]
@@ -1309,6 +1529,7 @@ check(all(rows[action][0] and nm.STOPPED_REASON in rows[action][1]
 
 
 async def usage_dialog(menu):
+    menu.reads = menu.overview.call_count
     await menu.choose("/usage")
     dialog = await menu.screen(nm.ChoiceScreen)
     menu.body = str(dialog.query_one(".body").render())
@@ -1319,7 +1540,7 @@ async def usage_dialog(menu):
 with mock.patch.object(nm, "_usage_report", return_value="ChatGPT 7 Day\n███░  88%  2d4h") as report:
     menu = Menu().run(usage_dialog)
 check(report.call_count == 1 and "ChatGPT 7 Day" in menu.body and not menu.launched
-      and not isinstance(menu.final_screen, nm.ModalScreen) and menu.overview.call_count == 2,
+      and not isinstance(menu.final_screen, nm.ModalScreen) and menu.overview.call_count == menu.reads + 1,
       "usage and quota open in a menu dialog, never on the suspended terminal, and the state refreshes")
 for action in ("/stats", "/arch"):
     menu = Menu().run(scripted(("choose", action)))

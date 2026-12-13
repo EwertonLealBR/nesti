@@ -5,7 +5,8 @@ Requires Python 3.9+ and requirements-host.txt (Textual). Actions re-run scripts
 interactive or output-centric commands with the menu suspended, quick state changes
 captured and reported as notifications, usage and quota in a dialog. Provider/model browsing reads credential-free
 container JSON; selecting an inference model requires confirmation. Plugin secrets
-use stdin, never argv.
+use stdin, never argv. A background worker checks the plugins for newer versions (the menu
+never waits for the network) and flags them; an update runs only after confirmation.
 """
 from __future__ import annotations
 
@@ -525,6 +526,7 @@ class NestiMenu(App):
     #menu > ListItem { padding: 0 2; }
     #menu > ListItem:disabled { color: $text-muted; }
     #menu > ListItem.heading { padding: 1 1 0 1; color: $accent; text-style: bold; }
+    #menu > ListItem.updates:disabled { color: $warning; text-style: bold; }
     #filter { margin: 0 1; }
     #empty { padding: 1 2; color: $text-muted; }
     ModalScreen { align: center middle; }
@@ -537,6 +539,8 @@ class NestiMenu(App):
     .buttons Button { margin-left: 2; }
     """
 
+    updates: dict[str, dict] | None = None  # plugin name -> update status; None while the check runs
+
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static(Text("Checking nesti-orchestrator…"), id="status")
@@ -546,6 +550,7 @@ class NestiMenu(App):
     def on_mount(self) -> None:
         self.begin_capture_print(self)
         self.reload()
+        self.check_updates()
 
     def action_leave(self) -> None:
         """Escape quits from the main menu only; on a screen whose Back is disabled (busy) it does nothing."""
@@ -596,13 +601,26 @@ class NestiMenu(App):
         status.set_class(running, "running")
         status.set_class(not running, "stopped")
         await menu.clear()
-        items = _menu_items(running, entries, problem)
+        items = _menu_items(running, entries, problem, self.updates)
         await menu.extend(items)
         enabled = [i for i, item in enumerate(items) if not item.disabled]
         keyed = [i for i in enabled if _menu_key(items[i].value) == key]
         menu.index = (keyed or enabled)[0]
         if self.screen is menu.screen:
             menu.focus()
+
+    @work(exclusive=True, group="updates")
+    async def check_updates(self) -> None:
+        """Ask the plugin repositories for newer versions off the event loop, then flag them in the menu."""
+        try:
+            results = await asyncio.to_thread(nesti_plugins.check_updates, nesti_plugins.Paths(ROOT))
+        except nesti_plugins.PluginError:
+            results = []  # the Plugins row already shows the registry error
+        self.updates = {result["name"]: result for result in results}
+        self.reload()
+        outdated = ", ".join("%s → %s" % (r["name"], r["target"]) for r in results if r["status"] == "outdated")
+        if outdated:
+            self.notify("Plugin updates available: " + outdated, severity="warning", markup=False)
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         event.stop()
@@ -616,7 +634,9 @@ class NestiMenu(App):
     async def open_action(self, value: Any) -> None:
         """Run one main-menu choice to its end, then refresh the menu state."""
         if isinstance(value, dict):
-            await self._plugin_flow(value)
+            if await self._plugin_flow(value):
+                self.updates = None
+                self.check_updates()
         elif value == "/provider":
             await self._provider_flow()
         elif value == "priority":
@@ -634,31 +654,43 @@ class NestiMenu(App):
             self.execute([value])
         self.reload()
 
-    async def _plugin_flow(self, entry: dict) -> None:
+    async def _plugin_flow(self, entry: dict) -> bool:
+        """One plugin's actions; True when a command ran (the update check then runs again)."""
+        name, update = entry["name"], entry.get("update")
         action = "disable" if entry["enabled"] else "enable"
-        options: list[tuple[Text | str, Any]] = [("Change %s  (%s)" % (s["name"], s["text"]), s)
-                                                for s in entry["settings"]]
+        options: list[tuple[Text | str, Any]] = []
+        if update and update["status"] == "outdated":
+            options.append((Text("Update to %s" % update["target"], style="bold #ff8700"), "update"))
+        options += [("Change %s  (%s)" % (s["name"], s["text"]), s) for s in entry["settings"]]
         options.append((action.capitalize(), action))
-        selected = await self.push_screen_wait(ChoiceScreen(entry["name"], options, entry["error"] or ""))
+        selected = await self.push_screen_wait(ChoiceScreen(name, options, entry["error"] or ""))
         if selected is None:
-            return
+            return False
+        if selected == "update":
+            question = "Update %s from %s to %s?\nRuns: %s" % (name, update["installed"], update["available"],
+                                                               update["command"])
+            if not await self.push_screen_wait(ConfirmScreen(question)):
+                return False
+            self.execute(["/plugin", "update", name] + (["--ref", update["ref"]] if update["ref"] else []))
+            return True
         if isinstance(selected, str):
-            self.execute(["/plugin", selected, entry["name"]])
-            return
+            self.execute(["/plugin", selected, name])
+            return True
         if selected.get("model"):
             models = await self.background(_metadata, ["/provider", "models", selected["model"]])
             if models is not None:
                 await self.push_screen_wait(ModelsScreen(selected["model"], models, selected.get("value") or None,
-                                                         (entry["name"], selected["name"])))
-            return
-        value = await self.push_screen_wait(SettingScreen(entry["name"], selected))
+                                                         (name, selected["name"])))
+            return False
+        value = await self.push_screen_wait(SettingScreen(name, selected))
         if not value:
-            return
-        args = ["/plugin", "settings", entry["name"], selected["name"]]
+            return False
+        args = ["/plugin", "settings", name, selected["name"]]
         if selected["secret"]:
             self.execute(args + ["-"], stdin_text=value + "\n")
         else:
             self.execute(args + [value])
+        return True
 
     async def _provider_flow(self) -> None:
         providers = await self.background(_metadata, ["/provider"])
@@ -709,22 +741,38 @@ def _menu_key(value: Any) -> Any:
     return value["name"] if isinstance(value, dict) else value
 
 
-def _menu_items(running: bool, entries: list[dict] | None, problem: str | None) -> list[MenuItem]:
-    """The main menu rows: section headings, plugins, container actions (disabled with the reason) and Exit."""
+def _menu_items(running: bool, entries: list[dict] | None, problem: str | None,
+                updates: dict[str, dict] | None = None) -> list[MenuItem]:
+    """The main menu rows: section headings, plugins (with update flags), container actions and Exit.
+
+    *updates* maps a plugin name to its update status; None while the update check runs.
+    """
     items = [MenuItem("Plugins", classes="heading", disabled=True)]
     if problem is not None:
         items.append(MenuItem(Text.assemble("Plugins: %s" % problem, ("  Cannot read plugin registry", "italic")),
                               disabled=True))
     elif not entries:
         items.append(MenuItem("No plugins installed (nesti /plugin install <url>)", disabled=True))
+    elif updates is None:
+        items.append(MenuItem(Text("Checking plugins for updates…", style="italic"), disabled=True))
+    outdated = ", ".join("%s → %s" % (u["name"], u["target"]) for u in (updates or {}).values()
+                         if u["status"] == "outdated")
+    if outdated and entries:
+        items.append(MenuItem("⬆ Updates available: %s  (choose a plugin to update it)" % outdated,
+                              classes="updates", disabled=True))
     for entry in entries or []:
+        update = (updates or {}).get(entry["name"])
         label = Text.assemble((entry["name"], "bold"), "  ",
                               ("enabled", "green") if entry["enabled"] else ("disabled", "dim"))
+        if update and update["status"] == "outdated":
+            label.append("  ⬆ update: %s → %s" % (update["installed"], update["available"]), style="bold #ff8700")
+        elif update and update["status"] == "failed":
+            label.append("  update check failed: " + update["reason"], style="yellow")
         if entry["settings"]:
             label.append("  " + "; ".join(s["text"] for s in entry["settings"]), style="dim")
         if entry["error"]:
             label.append("  error: " + entry["error"], style="red")
-        items.append(MenuItem(label, entry))
+        items.append(MenuItem(label, dict(entry, update=update)))
     for heading, actions in SECTIONS:
         items.append(MenuItem(heading, classes="heading", disabled=True))
         for title, action in actions:
