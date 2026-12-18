@@ -40,6 +40,7 @@ def _run_startup(
     *, enabled: str | None = None, index_status: int = 0,
     index_error: Exception | None = None, ready_error: Exception | None = None,
     loop: bool = False, app_mode: str | None = None, frontend: str | None = None,
+    owner_login: str | None = None, owner_error: Exception | None = None,
 ) -> tuple[list[str], int | None]:
     events: list[str] = []
 
@@ -71,7 +72,12 @@ def _run_startup(
         environment["NESTI_APP_MODE"] = app_mode
     if frontend is not None:
         environment["NESTI_FRONTEND"] = frontend
+    owner_client = SimpleNamespace(
+        project_path="acme/shop",
+        personal_owner_login=Mock(return_value=owner_login, side_effect=owner_error),
+    )
     with (
+        patch.object(startup.forge, "issue_client", return_value=owner_client),
         patch.dict(os.environ, environment, clear=True),
         patch.object(embedding, "_EMBEDDER", None),
         patch.dict(sys.modules, {"task_engine": SimpleNamespace(TaskEngine=engine)}),
@@ -114,6 +120,29 @@ with patch.object(startup.logger, "info") as _info:
 check(_started == (["ready", "index", "engine", "poll"], 0)
       and call("Frontend preset: %s (NESTI_FRONTEND).", "react-mantine") in _info.call_args_list,
       "NESTI_FRONTEND=react-mantine starts normally and logs its frontend preset")
+
+
+# A personal owner token is warned about once; anyone else's token, or a failed lookup, is not.
+for loop in (False, True):
+    _code = None if loop else 0
+    with patch.object(startup.logger, "warning") as warning:
+        _started = _run_startup(loop=loop, owner_login="alice")
+    _lines = [c.args[0] % c.args[1:] for c in warning.call_args_list]
+    check(_started == (["ready", "index", "engine", "poll"], _code) and len(_lines) == 1
+          and "alice owns acme/shop" in _lines[0] and "dedicated bot account" in _lines[0],
+          f"an owner token logs exactly one warning naming the login and polling starts (loop={loop})")
+    with patch.object(startup.logger, "warning") as warning:
+        _started = _run_startup(loop=loop)
+    check(_started == (["ready", "index", "engine", "poll"], _code) and not warning.called,
+          f"a collaborator/bot token logs no owner warning (loop={loop})")
+    with (
+        patch.object(startup.logger, "warning") as warning,
+        patch.object(startup.logger, "info") as info,
+    ):
+        _started = _run_startup(loop=loop, owner_error=startup.requests.ConnectionError("down"))
+    _skips = [c for c in info.call_args_list if c.args[0].startswith("Token owner check skipped")]
+    check(_started == (["ready", "index", "engine", "poll"], _code) and not warning.called and len(_skips) == 1,
+          f"a failed owner lookup is skipped with one info line and polling starts (loop={loop})")
 
 
 # A project that renders its own frontend keeps polling: no Boost, no retry loop.

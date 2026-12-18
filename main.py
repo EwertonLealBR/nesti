@@ -112,6 +112,21 @@ def _prepare_project(loop: bool, poll_interval: int) -> None:
             telegram_notify(f"⚠️ Nesti startup Boost failed: {exc}")
 
 
+def _warn_owner_token() -> None:
+    """Warn once when the forge token's user owns the personal project: Nesti ignores that user's replies."""
+    try:
+        client = forge.issue_client()
+        login = client.personal_owner_login()
+    except Exception as exc:
+        logger.info("Token owner check skipped: %s", exc)
+        return
+    if login:
+        logger.warning(
+            "%s token user %s owns %s: its replies count as Nesti's own notes and are ignored; "
+            "use a dedicated bot account's token.", forge.term("forge"), login, client.project_path,
+        )
+
+
 def main() -> None:
     """Refresh enabled memory, then process issues once or in a polling loop."""
     _setup_logging()
@@ -158,6 +173,7 @@ def main() -> None:
     else:
         logger.info("Vector memory disabled; skipping skill indexing.")
 
+    _warn_owner_token()
     _prepare_project(args.loop, args.poll_interval)
 
     from task_engine import TaskEngine

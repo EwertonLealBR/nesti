@@ -62,6 +62,9 @@ class IssueClient(Protocol):
     def list_notes(self, iid: int) -> list[dict]: ...
     def post_note(self, iid: int, body: str) -> int: ...
     def current_user_id(self) -> int: ...
+    def personal_owner_login(self) -> str | None:
+        """The token user's login when it owns the project's personal namespace, else ``None``; raises on a failed lookup."""
+        ...
     def create_issue(self, title: str, description: str, labels: list[str] | None = None) -> dict: ...
     def swap_poll_heartbeat(self, value: str) -> str | None: ...
 
@@ -106,6 +109,13 @@ def failed_run_marker(subject: str, description: str, head_sha: str) -> str:
     """The hidden note line fingerprinting a failed run's title, description and target HEAD."""
     digest = hashlib.sha256(json.dumps([subject, description, head_sha]).encode()).hexdigest()
     return f"<!-- NESTI_FAILED_RUN_V1 {digest} -->"
+
+
+def same_account(a_id: object, a_login: str | None, b_id: object, b_login: str | None) -> bool:
+    """True when two account references name one user: by numeric ids when both carry one, else by login (any case)."""
+    if all(isinstance(x, int) and not isinstance(x, bool) for x in (a_id, b_id)):
+        return a_id == b_id
+    return bool(a_login) and (a_login or "").lower() == (b_login or "").lower()
 
 
 def pr_ready_event() -> str:

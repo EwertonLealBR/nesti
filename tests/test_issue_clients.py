@@ -89,6 +89,8 @@ class Store:
         self.drop_create_labels = False
         self.failures: dict[tuple[str, str], tuple[int, dict]] = {}
         self.note_id = 100
+        self.project: dict = {}  # extra fields of the forge's project record
+        self.user: dict = {"id": NESTI_USER}  # the token user's GET /user record
 
     def add_issue(self, n, labels=("nesti",), state="open", body="", assoc="MEMBER", pr=False):
         self.issues[n] = {"n": n, "title": f"Issue {n}", "body": body, "state": state,
@@ -180,10 +182,10 @@ class GitLabFake(_Fake):
         path = unquote(urlsplit(url).path).split("/projects/ai/hello-world", 1)[-1]
         s = self.store
         if path == "/api/v4/user":
-            return _Response({"id": NESTI_USER})
+            return _Response(s.user)
         if path == "":
             return _Response({"path_with_namespace": "ai/hello-world", "default_branch": "main",
-                              "issues_enabled": True})
+                              "issues_enabled": True, **s.project})
         if path.startswith("/repository/branches/"):
             return _Response({}, 404) if s.head is None else _Response({"commit": {"id": s.head}})
         if path.startswith("/variables"):
@@ -265,9 +267,9 @@ class GitHubFake(_Fake):
         path = split.path.split("/repos/acme/shop", 1)[-1]
         s = self.store
         if split.path == "/user":
-            return _Response({"id": NESTI_USER})
+            return _Response(s.user)
         if path == "":
-            return _Response({"full_name": "acme/shop", "default_branch": "main", "has_issues": True})
+            return _Response({"full_name": "acme/shop", "default_branch": "main", "has_issues": True, **s.project})
         if path.startswith("/branches/"):
             return _Response({}, 404) if s.head is None else _Response({"commit": {"sha": s.head}})
         if path.startswith("/actions/variables"):
@@ -450,6 +452,50 @@ def scenarios(name: str) -> None:
         check(False, "no Variables permission raises (task_engine warns once and continues)")
     except requests.HTTPError:
         check(True, "no Variables permission raises (task_engine warns once and continues)")
+
+
+def owner_token(name: str) -> None:
+    """personal_owner_login: the token user owning the personal project is named; anyone else is not."""
+    os.environ["NESTI_FORGE"] = name
+    print(f"\n── {name}: token owner ──")
+    login_key = "login" if name == "github" else "username"
+
+    def owner_of(owner_id, login, personal=True, with_owner=True):
+        if name == "github":
+            return {"owner": {"id": owner_id, "login": login, "type": "User" if personal else "Organization"}}
+        project = {"namespace": {"kind": "user" if personal else "group", "path": login}}
+        if with_owner:
+            project["owner"] = {"id": owner_id, "username": login}
+        return project
+
+    def lookup(project):
+        s = Store()
+        s.project = project
+        s.user = {"id": NESTI_USER, login_key: "Nesti-Bot"}
+        return make(name, s).personal_owner_login(), s
+
+    login, _ = lookup(owner_of(NESTI_USER, "nesti-bot"))
+    check(login == "Nesti-Bot", "the token user owning the personal project is named by its login")
+    login, _ = lookup(owner_of(99, "nesti-bot"))
+    check(login is None, "a same-named owner with another id is not the token user")
+    login, _ = lookup(owner_of(99, "alice"))
+    check(login is None, "a collaborator/bot token on someone else's personal project is not the owner")
+    login, s = lookup(owner_of(NESTI_USER, "nesti-bot", personal=False))
+    check(login is None and not any(path.endswith("/user") for _, path, _, _ in s.requests),
+          "an organisation/group project is never owned by the token user (no GET /user)")
+    if name == "gitlab":
+        login, _ = lookup(owner_of(None, "NESTI-BOT", with_owner=False))
+        check(login == "Nesti-Bot", "without an owner record the namespace path matches the username in any case")
+        login, _ = lookup(owner_of(None, "alice", with_owner=False))
+        check(login is None, "without an owner record another namespace path is not the token user")
+    s = Store()
+    s.project = owner_of(NESTI_USER, "nesti-bot")
+    s.fail("GET", "/user", 401)
+    try:
+        make(name, s).personal_owner_login()
+        check(False, "a failed GET /user raises (startup skips the check)")
+    except requests.HTTPError:
+        check(True, "a failed GET /user raises (startup skips the check)")
 
 
 def github_only() -> None:
@@ -752,6 +798,7 @@ def gitlab_default() -> None:
 
 for _name in FORGES:
     scenarios(_name)
+    owner_token(_name)
 github_only()
 client_binding()
 preflight_checks()

@@ -115,7 +115,7 @@ class GitHubIssuesClient:
         )
         self.in_progress_label = f"{self.issue_label}{_IN_PROGRESS_SUFFIX}"
         self.pause_label = f"{self.issue_label}{_PAUSE_SUFFIX}"
-        self._user_id: int | None = None
+        self._user: dict | None = None
 
         self.session = api_session()
 
@@ -541,16 +541,30 @@ class GitHubIssuesClient:
         logger.info("Issue #%s resumed (control labels removed).", iid)
         return True
 
-    def current_user_id(self) -> int:
-        """The numeric id of the token's user (``GET /user``), cached per client."""
-        if self._user_id is None:
+    def _current_user(self) -> dict:
+        """The token's user record (``GET /user``), cached per client."""
+        if self._user is None:
             response = self.session.get(f"{self.base_url}/user", timeout=_REQUEST_TIMEOUT)
             raise_for_status(response)
-            user_id = response.json().get("id")
-            if not isinstance(user_id, int) or isinstance(user_id, bool):
-                raise RuntimeError("GitHub /user returned no numeric id")
-            self._user_id = user_id
-        return self._user_id
+            self._user = response.json()
+        return self._user
+
+    def current_user_id(self) -> int:
+        """The numeric id of the token's user (``GET /user``), cached per client."""
+        user_id = self._current_user().get("id")
+        if not isinstance(user_id, int) or isinstance(user_id, bool):
+            raise RuntimeError("GitHub /user returned no numeric id")
+        return user_id
+
+    def personal_owner_login(self) -> str | None:
+        """The token user's login when that user owns this user-owned repository, else ``None``; raises on failure."""
+        owner = self.project_info().get("owner") or {}
+        if owner.get("type") != "User":
+            return None
+        user = self._current_user()
+        if forge.same_account(owner.get("id"), owner.get("login"), user.get("id"), user.get("login")):
+            return user.get("login") or owner.get("login")
+        return None
 
     def create_issue(
         self, title: str, description: str, labels: list[str] | None = None
