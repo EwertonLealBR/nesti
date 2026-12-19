@@ -3207,6 +3207,14 @@ try:
           "routes owned by two distinct domains decide both")
     _dec = issue_domain.detect("Show the active announcements", "", _cat)
     check(_dec.domains == () and not _dec.ask, "no route or domain leaves it to the classifier")
+    _trace = ("Tests fail: file_get_contents(/app/tests/Fixtures/legacy-schema.sql): Failed to open stream: "
+              "No such file or directory\n  at /app/tests/Feature/SchemaTest.php:26\n  see /var/log/app.log")
+    _dec = issue_domain.detect("Fix the failing schema test", _trace, _cat)
+    check(issue_domain.route_paths(_trace) == [] and not _dec.ask,
+          "file paths with any extension or a :line suffix in an error quote are not routes and never ask")
+    check(issue_domain.route_paths("Call /auth/change-password, /members/{id}, /api/v1.0 and /v2.")
+          == ["/auth/change-password", "/members/{id}", "/api/v1.0", "/v2"],
+          "routes, parameters and version segments are still routes")
     check(issue_domain.file_targets("Update README.md and .gitignore", "", _cat) == ["README.md", ".gitignore"]
           and issue_domain.file_targets("Set debug in config/app.php", "Add KEY to .env.example.", _cat)
           == ["config/app.php", ".env.example"]

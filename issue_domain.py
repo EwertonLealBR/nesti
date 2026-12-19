@@ -53,8 +53,9 @@ _TOKENS = re.compile(r"""
 _USE_RE = re.compile(r"^\s*use\s+\\?([\w\\]+?)(?:\s+as\s+(\w+))?\s*;", re.M)
 _ACTION_RE = re.compile(r"\\?([A-Za-z_][\w\\]*)::class(?:\s*,\s*['\"](\w+)['\"])?")
 _ROUTE_PATH_RE = re.compile(r"(?<![\w.:/\\-])/[\w{}:.-]+(?:/[\w{}:.-]+)*")
-_FILE_SUFFIX_RE = re.compile(r"\.(?:php|vue|js|ts|json|md|css|html|xml|ya?ml)$", re.I)
-_REACT_FILE_SUFFIX_RE = re.compile(r"\.(?:php|vue|tsx|jsx|js|ts|json|md|css|html|xml|ya?ml)$", re.I)
+# A route-like hit whose last segment carries a letter-led extension (optionally a stack trace's
+# :line[:col]) names a file; version segments (/api/v1.0) and parameters (/members/{id}) stay routes.
+_FILE_SUFFIX_RE = re.compile(r"\.[A-Za-z][\w-]*(?::\d+)*$")
 # A path token with a known extension, or a lowercase dotfile (.gitignore, .env.example); route paths and URLs never match.
 _FILE_TARGET_PATTERN = r"""
 (?<![\w./\\-])(?:[\w.-]+/)*
@@ -64,7 +65,7 @@ _FILE_TARGET_PATTERN = r"""
 """
 _FILE_TARGET_RE = re.compile(_FILE_TARGET_PATTERN % "", re.X)
 _REACT_FILE_TARGET_RE = re.compile(_FILE_TARGET_PATTERN % "tsx|jsx|", re.X)
-_FILE_RES = {"react-mantine": (_REACT_FILE_SUFFIX_RE, _REACT_FILE_TARGET_RE)}
+_FILE_TARGET_RES = {"react-mantine": _REACT_FILE_TARGET_RE}
 _LARAVEL_DIR_RE = re.compile(r"(?:^|/)(?:app|bootstrap|config|database|lang|public|resources|routes|tests)/")
 
 # Separators are mutually exclusive (comma / "and" / bare whitespace), so a long gap cannot backtrack exponentially.
@@ -83,9 +84,9 @@ _CLASSIFY_SYSTEM = (
 # ---------------------------------------------------------------------------
 
 
-def _file_res() -> tuple[re.Pattern[str], re.Pattern[str]]:
-    """The (file-suffix, file-target) patterns for the active frontend preset's component files."""
-    return _FILE_RES.get(frontend_preset.current().key, (_FILE_SUFFIX_RE, _FILE_TARGET_RE))
+def _file_target_re() -> re.Pattern[str]:
+    """The file-target pattern for the active frontend preset's component files."""
+    return _FILE_TARGET_RES.get(frontend_preset.current().key, _FILE_TARGET_RE)
 
 
 def _join(*parts: str) -> str:
@@ -237,7 +238,7 @@ def route_paths(text: str) -> list[str]:
     found: list[str] = []
     for hit in _ROUTE_PATH_RE.findall(_URL_RE.sub(" ", text)):
         hit = hit.rstrip(".:")
-        if hit and not _file_res()[0].search(hit) and hit not in found:
+        if hit and not _FILE_SUFFIX_RE.search(hit) and hit not in found:
             found.append(hit)
     return found
 
@@ -278,7 +279,7 @@ def file_targets(subject: str, description: str, catalog: dict) -> list[str]:
     in_root = re.compile(rf"(?:^|/)app/{re.escape(catalog['root'])}/", re.I)
     owned = [f for f, owners in catalog["file_owners"].items() if any(owners)]
     found: list[str] = []
-    for match in _file_res()[1].finditer(text):
+    for match in _file_target_re().finditer(text):
         target = match.group(0)
         if not _not_negated(text, match.start()):
             continue

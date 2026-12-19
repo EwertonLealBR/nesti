@@ -370,7 +370,7 @@ class IssueTextTests(unittest.TestCase):
         with preset("react-mantine"):
             self.assertEqual(issue_domain.route_paths(text), [])
         with preset("primevue"):
-            self.assertEqual(issue_domain.route_paths(text), ["/src/pages/Tasks.tsx"])
+            self.assertEqual(issue_domain.route_paths(text), [])
 
 
 class PromptTests(unittest.TestCase):
