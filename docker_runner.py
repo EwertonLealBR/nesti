@@ -99,9 +99,18 @@ _TEST_COMMAND = [
 
 APP_FACTS_MARK = "@@NESTI-FACTS@@"
 
-# Laravel Boost ApplicationInfo ({} → e30=) and DatabaseSchema ({"summary": true}), each between
-# APP_FACTS_MARK lines. Migrations run against the throwaway sandbox database only, exactly as
-# the PHPUnit recipe does.
+# Laravel Boost ApplicationInfo ({} → e30=; a Boost 1.x tool, unregistered in 2.x, so never fatal),
+# DatabaseSchema ({"summary": true}) and the PHP/Laravel/direct-package versions Composer installed
+# (the 2.x fallback for ApplicationInfo), each between APP_FACTS_MARK lines. Migrations run against
+# the throwaway sandbox database only, exactly as the PHPUnit recipe does.
+_VERSIONS_PHP = (
+    'require "vendor/autoload.php"; $c = json_decode(file_get_contents("composer.json"), true); $p = [];'
+    ' foreach (array_merge(array_keys($c["require"] ?? []), array_keys($c["require-dev"] ?? [])) as $n)'
+    ' { if (Composer\\InstalledVersions::isInstalled($n)) { $p[] = ["package_name" => $n,'
+    ' "version" => Composer\\InstalledVersions::getPrettyVersion($n)]; } }'
+    ' echo json_encode(["php_version" => PHP_VERSION,'
+    ' "laravel_version" => Illuminate\\Foundation\\Application::VERSION, "packages" => $p]);'
+)
 _APP_FACTS_COMMAND = [
     "bash",
     "-lc",
@@ -117,9 +126,11 @@ _APP_FACTS_COMMAND = [
         'if [ "$DB_CONNECTION" = sqlite ]; then rm -f database/database.sqlite; touch database/database.sqlite; fi;',
         "php artisan migrate --force;",
         f"echo '{APP_FACTS_MARK}';",
-        "php artisan boost:execute-tool 'Laravel\\Boost\\Mcp\\Tools\\ApplicationInfo' e30=;",
+        "php artisan boost:execute-tool 'Laravel\\Boost\\Mcp\\Tools\\ApplicationInfo' e30= || true;",
         f"echo '{APP_FACTS_MARK}';",
         "php artisan boost:execute-tool 'Laravel\\Boost\\Mcp\\Tools\\DatabaseSchema' eyJzdW1tYXJ5IjogdHJ1ZX0=;",
+        f"echo '{APP_FACTS_MARK}';",
+        f"php -r '{_VERSIONS_PHP}' || true;",
         f"echo '{APP_FACTS_MARK}'",
     ]),
 ]
@@ -356,8 +367,9 @@ class DockerRunner:
 
     def run_app_facts(self, workspace_path: str) -> tuple[bool, str]:
         """
-        Print Boost's ApplicationInfo and DatabaseSchema summary of the Laravel app at
-        *workspace_path*, each segment delimited by APP_FACTS_MARK, after migrating a
+        Print Boost's ApplicationInfo (1.x only), its DatabaseSchema summary and the
+        Composer-installed versions of the Laravel app at *workspace_path*, each
+        segment delimited by APP_FACTS_MARK, after migrating a
         throwaway database (the pgsql sidecar when phpunit.xml declares pgsql).
 
         Returns ``(success, output)`` — success is True on exit code 0.

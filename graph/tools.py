@@ -1096,6 +1096,17 @@ def _boost_payload(segment: str) -> dict:
     return payload
 
 
+def _version_facts(segment: str) -> dict:
+    """The ``php -r`` versions object printed in *segment* (Boost 2.x has no ApplicationInfo); ValueError when unusable."""
+    start, end = segment.find("{"), segment.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no versions JSON")
+    versions = json.loads(segment[start:end + 1])
+    if not isinstance(versions, dict):
+        raise ValueError("the versions result is not a JSON object")
+    return versions
+
+
 def _render_app_facts(info: dict, schema: dict) -> tuple[str, int]:
     """Versions, packages and the application tables, within _MAX_APP_FACTS_CHARS; returns (text, tables rendered)."""
     engine = info.get("database_engine") or schema.get("engine") or "unknown"
@@ -1126,13 +1137,16 @@ def _render_app_facts(info: dict, schema: dict) -> tuple[str, int]:
 
 def tool_app_facts(backend_path: str) -> dict:
     """
-    Laravel Boost ApplicationInfo + DatabaseSchema summary of *backend_path* at
-    its current checkout, for the prompts.
+    Laravel Boost DatabaseSchema summary of *backend_path* at its current
+    checkout, with its versions, for the prompts.
     result: {"facts": str, "tables": int, "reason": str}.
 
-    Skips (success, empty facts) without artisan or without laravel/boost in
-    composer.json; never installs Boost. Packages are limited to the ones
-    composer.json requires directly (Boost lists every installed package).
+    Versions come from Boost 1.x's ApplicationInfo when it answers, else from
+    the Composer-installed versions the same sandbox run prints (Boost 2.x
+    registers no ApplicationInfo tool), else render as "?"; only an unusable
+    schema fails. Skips (success, empty facts) without artisan or without
+    laravel/boost in composer.json; never installs Boost. Packages are limited
+    to the ones composer.json requires directly (Boost lists every installed package).
     """
     try:
         app = Path(backend_path)
@@ -1144,10 +1158,16 @@ def tool_app_facts(backend_path: str) -> dict:
         if not passed:
             return _err(f"app facts export failed:\n{condense(output, 2000)}")
         parts = output.split(APP_FACTS_MARK)
-        if len(parts) < 4:
+        if len(parts) < 5:
             return _err("app facts output carries no Boost results")
+        info: dict = {}
+        for parse, segment in ((_boost_payload, parts[1]), (_version_facts, parts[3])):
+            try:
+                info = parse(segment)
+                break
+            except ValueError as exc:
+                logger.debug("App facts versions not in this segment: %s", exc)
         try:
-            info = _boost_payload(parts[1])
             composer = json.loads((app / "composer.json").read_text(encoding="utf-8"))
             direct = {name for key in ("require", "require-dev") for name in composer.get(key) or {}}
             info["packages"] = [p for p in info.get("packages") or []

@@ -1000,6 +1000,54 @@ check("migrations" not in _rendered and len(_rendered) <= 12000 and 0 < _count <
       and _rendered.endswith(f"- … {100 - _count} more table(s) omitted"),
       "facts drop framework tables and stop at the character cap with an omission line")
 
+from unittest.mock import MagicMock  # noqa: E402
+from docker_runner import APP_FACTS_MARK  # noqa: E402
+import graph.tools as _facts_tools  # noqa: E402
+
+
+def _boost_result(payload):
+    return json.dumps({"isError": False, "content": [{"type": "text", "text": json.dumps(payload)}]})
+
+
+_facts_app = tempfile.mkdtemp(prefix="nesti-facts-")
+try:
+    Path(_facts_app, "artisan").write_text("")
+    Path(_facts_app, "composer.json").write_text(json.dumps(
+        {"require": {"php": "^8.4", "laravel/framework": "^13.0"}, "require-dev": {"laravel/boost": "^2.0"}}))
+    _schema = _boost_result({"engine": "sqlite", "tables": {"migrations": {"id": "integer"},
+                                                            "tasks": {"id": "integer", "title": "varchar"}}})
+    _versions = json.dumps({"php_version": "8.4.29", "laravel_version": "13.38.0", "packages": [
+        {"package_name": "laravel/framework", "version": "v13.38.0"},
+        {"package_name": "laravel/boost", "version": "v2.10.4"}]})
+    _app_info = _boost_result({"php_version": "8.4.1", "laravel_version": "13.0.0", "database_engine": "pgsql",
+                               "packages": [{"package_name": "laravel/boost", "version": "1.8.0"},
+                                            {"package_name": "laravel/prompts", "version": "0.3.0"}]})
+
+    def _facts_for(app_info, versions):
+        output = APP_FACTS_MARK.join(["composer + migrate\n", app_info, _schema, versions, ""])
+        runner = MagicMock()
+        runner.return_value.run_app_facts.return_value = (True, output)
+        with patch.object(_facts_tools, "DockerRunner", runner):
+            return _facts_tools.tool_app_facts(_facts_app)
+
+    _v2 = _facts_for("Tool not registered or not allowed: Laravel\\Boost\\Mcp\\Tools\\ApplicationInfo\n", _versions)
+    check(_v2["success"] and _v2["result"]["tables"] == 1
+          and _v2["result"]["facts"].startswith("PHP 8.4.29 · Laravel 13.38.0 · database sqlite\n"
+                                                "Packages: laravel/framework v13.38.0, laravel/boost v2.10.4")
+          and "- tasks: id integer, title varchar" in _v2["result"]["facts"]
+          and "migrations" not in _v2["result"]["facts"],
+          "Boost 2.x (no ApplicationInfo tool): versions from Composer, tables from DatabaseSchema")
+    _v1 = _facts_for(_app_info, _versions)
+    check(_v1["success"] and _v1["result"]["facts"].startswith(
+              "PHP 8.4.1 · Laravel 13.0.0 · database pgsql\nPackages: laravel/boost 1.8.0\n"),
+          "Boost 1.x: ApplicationInfo versions are used, limited to direct requires")
+    _bare = _facts_for("Tool not registered", "")
+    check(_bare["success"] and _bare["result"]["facts"].startswith("PHP ? · Laravel ? · database sqlite")
+          and _bare["result"]["tables"] == 1,
+          "without any versions result the schema still renders")
+finally:
+    shutil.rmtree(_facts_app, ignore_errors=True)
+
 
 f, scope_lines = run_logged(
     2601, subject="Add a /api/ping endpoint for uptime checks", description="Return ok.",

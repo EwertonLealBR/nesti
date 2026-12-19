@@ -264,9 +264,11 @@ test_live_laravel.py         opt-in real-container proof (Docker + network)
     test wiring in the Laravel root, PHP in the E2E image.
 32. **Application facts shape prompts only.** Before planning a
     backend/fullstack issue, `tool_app_facts` runs Laravel Boost's
-    `ApplicationInfo` and `DatabaseSchema` (summary) through
-    `boost:execute-tool` in the PHP sandbox against a throwaway migrated
-    database, only when the backend already requires `laravel/boost`. Never
+    `DatabaseSchema` (summary) through `boost:execute-tool` in the PHP sandbox
+    against a throwaway migrated database, only when the backend already
+    requires `laravel/boost`; versions come from Boost 1.x's `ApplicationInfo`
+    when it answers, else from Composer's installed versions in the same run
+    (Boost 2.x registers no such tool). Never
     composer-require Boost into the clone, never spend an LLM call on it, never
     gate on it; a failed export leaves the section out. `node_plan` logs
     exactly one `APP FACTS:` line per run.
