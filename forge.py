@@ -113,6 +113,7 @@ def failed_run_marker(subject: str, description: str, head_sha: str) -> str:
 
 def same_account(a_id: object, a_login: str | None, b_id: object, b_login: str | None) -> bool:
     """True when two account references name one user: by numeric ids when both carry one, else by login (any case)."""
+    # Numeric ids win over logins: a renamed account keeps its id.
     if all(isinstance(x, int) and not isinstance(x, bool) for x in (a_id, b_id)):
         return a_id == b_id
     return bool(a_login) and (a_login or "").lower() == (b_login or "").lower()

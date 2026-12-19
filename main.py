@@ -122,7 +122,7 @@ def _warn_owner_token() -> None:
         return
     if login:
         logger.warning(
-            "%s token user %s owns %s: its replies count as Nesti's own notes and are ignored; "
+            "%s token user %s owns %s: its replies may be treated as Nesti's own notes; "
             "use a dedicated bot account's token.", forge.term("forge"), login, client.project_path,
         )
 
