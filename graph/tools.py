@@ -431,6 +431,18 @@ def tool_issue_record_claim(issue_id: int, instance: str, run_id: str) -> dict:
     return _err(f"run claim for issue #{issue_id} not recorded (Redis unavailable)")
 
 
+def tool_issue_drop_claim(issue_id: int) -> dict:
+    """
+    Delete the run claim on *issue_id* unconditionally: the run keeps the lock on purpose
+    (a hold for a human), so a restart must not recover it.  Graph-internal.
+
+    result: {"dropped": True}; success False without Redis.
+    """
+    if run_claims.delete(issue_id):
+        return _ok({"dropped": True})
+    return _err(f"run claim for issue #{issue_id}: claim not deleted (Redis)")
+
+
 def tool_issue_release_claim(issue_id: int) -> dict:
     """
     Delete the run claim on *issue_id* once the issue no longer carries the lock.  Graph-internal.

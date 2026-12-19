@@ -4647,6 +4647,41 @@ try:
         run(132, docker_outcomes=[False], code_responses=[GOOD_CODE])
         check(run_claims.get(132) is not None,
               "a claim is kept while the issue still carries the lock, for the next start to release")
+        run_claims.delete(132)
+        _lock_client.locked.add(133)  # node_commit keeps the lock on an MR failure: a hold for a human
+        _real_open_mr = nodes.tool_gitlab_open_mr
+        try:
+            reset_calls(133)
+            patch_tools(docker_outcomes=[True], code_responses=[GOOD_CODE])
+            nodes.tool_gitlab_open_mr = lambda **kw: {"success": False, "error": "422 Unprocessable Entity"}
+            f = compiled.invoke(initial(133, "", "Implement the thing."), config={"recursion_limit": 60})
+        finally:
+            nodes.tool_gitlab_open_mr = _real_open_mr
+        _held_writes = list(_lock_client.writes)
+        _recovered_hold = _claim_tools.tool_issue_recover_claims()
+        check("creation failed" in f["failure_reason"] and _seen.get(133) is not None
+              and run_claims.get(133) is None and _recovered_hold["success"]
+              and _recovered_hold["result"]["released"] == [] and _lock_client.writes == _held_writes
+              and 133 in _lock_client.locked,
+              "an MR failure drops the claim, so recovery leaves the deliberately held issue locked")
+        _lock_client.locked.add(134)  # the MR opens, but closing the issue fails: the lock stays
+        _real_set_status = nodes.tool_issue_set_status
+        try:
+            reset_calls(134)
+            patch_tools(docker_outcomes=[True], code_responses=[GOOD_CODE])
+            _fake_status = nodes.tool_issue_set_status
+            nodes.tool_issue_set_status = lambda issue_id, status, note="": (
+                {"success": False, "error": "close rejected"} if status == "closed"
+                else _fake_status(issue_id, status, note))
+            f = compiled.invoke(initial(134, "", "Implement the thing."), config={"recursion_limit": 60})
+        finally:
+            nodes.tool_issue_set_status = _real_set_status
+        _held_writes = list(_lock_client.writes)
+        _recovered_hold = _claim_tools.tool_issue_recover_claims()
+        check(f["mr_url"] and _seen.get(134) is not None and run_claims.get(134) is None
+              and _recovered_hold["result"]["released"] == [] and _lock_client.writes == _held_writes
+              and 134 in _lock_client.locked,
+              "an opened MR drops the claim, so a failed close is never recovered into a duplicate MR")
     finally:
         nodes.tool_issue_record_claim = _real_record
 

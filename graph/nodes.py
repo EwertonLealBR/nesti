@@ -83,7 +83,7 @@ from graph.tools import (
     tool_memory_forget_episodes,
     tool_issue_domain_answer, tool_issue_ask_domain, tool_app_facts, tool_plugin_skills, tool_plugin_pr_ready,
     tool_issue_scaffold_answer, tool_issue_ask_scaffold, tool_issue_pause_with_note,
-    tool_issue_record_claim, tool_issue_release_claim,
+    tool_issue_record_claim, tool_issue_release_claim, tool_issue_drop_claim,
     _STACK_SCAN_PRUNE, _composer_requires,
 )
 import auth_profile as auth_profiles
@@ -2085,12 +2085,19 @@ def node_commit(state: IssueState) -> dict:
     )
     if not mr["success"]:
         # parity: MR failure is logged and run_once returns False;
-        # the issue stays in-progress for a human to inspect.
+        # the issue stays in-progress for a human to inspect, so it is no orphan for recovery.
         logger.error(f"{forge.term('mr')} creation failed for issue #%s: %s", issue_id, mr["error"])
+        dropped = tool_issue_drop_claim(issue_id)
+        if not dropped["success"]:
+            logger.warning("Issue #%s: %s – a restart would requeue the held issue.", issue_id, dropped["error"])
         logger.debug("← node_commit (MR failed)")
         return {"failure_reason": f"{forge.term('mr')} creation failed: {mr['error']}"}
 
     mr_url = mr["result"]["mr_url"]
+    # A lock left after an opened MR is a hold for a human; recovering it would open a duplicate.
+    dropped = tool_issue_drop_claim(issue_id)
+    if not dropped["success"]:
+        logger.warning("Issue #%s: %s – a restart could requeue it if the close fails.", issue_id, dropped["error"])
     tool_issue_set_status(
         issue_id, "closed", note=f"Nesti developer opened {forge.term('mr')}: {mr_url}"
         + (f"\n\n{state['frontend_note']}" if state.get("frontend_note") else ""),
