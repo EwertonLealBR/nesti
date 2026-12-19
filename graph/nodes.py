@@ -464,7 +464,7 @@ _HTTP_TEST_CALL = re.compile(r"\$this->(?:get|post|put|patch|delete|json)(?:Json
 
 # Code search: the inline code spans an issue (and, for the coder, its plan) quotes are
 # looked up in every file the inventory enumerates, so a literal that lives in a file
-# nobody named (`currency="TRY"` in a third form) is quoted and listed too.
+# nobody named (`size="LARGE"` in a third form) is quoted and listed too.
 _SEARCH_MAX_TERMS = 12
 _SEARCH_MAX_QUOTED = 8          # files with hits quoted in full, per application folder
 _SEARCH_MAX_LISTED = 40         # path:line hits listed in the Code search section
@@ -495,7 +495,7 @@ def _search_terms(text: str) -> list[str]:
 
 
 def _term_pattern(term: str) -> re.Pattern[str]:
-    """*term* as a fixed string that never starts or ends inside a longer identifier (`TRY` ≠ RETRY)."""
+    """*term* as a fixed string that never starts or ends inside a longer identifier (`LARGE` ≠ ENLARGE)."""
     return re.compile(("(?<!\\w)" if re.match(r"\w", term) else "") + re.escape(term)
                       + ("(?!\\w)" if re.search(r"\w$", term) else ""))
 

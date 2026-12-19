@@ -2498,15 +2498,15 @@ with tempfile.TemporaryDirectory(prefix="nesti-api-context-") as root:
           "cyclic API references terminate and unrelated service bodies stay out")
     put_contract("routes/api.php", (
         "<?php\nuse App\\Http\\Controllers\\TaskController as Tasks;\n"
-        "use App\\Http\\Controllers\\CurrencyController;\n"
+        "use App\\Http\\Controllers\\ReportController;\n"
         "Route::apiResource('tasks',\n Tasks::class);\n"
-        "Route::get('/currency', [CurrencyController::class, 'index']);\n"
+        "Route::get('/report', [ReportController::class, 'index']);\n"
     ))
-    put_contract("app/Http/Controllers/CurrencyController.php", "<?php\nUNRELATED_CURRENCY_BODY;\n")
+    put_contract("app/Http/Controllers/ReportController.php", "<?php\nUNRELATED_REPORT_BODY;\n")
     inventory = nodes._repo_inventory(root, ROOT_SPA, "frontend",
                                       "Add TitleLength to Table.vue for GET /api/tasks")
     check(all(body in inventory for body in (controller, request, service, resource))
-          and "UNRELATED_CURRENCY_BODY" not in inventory and "Route::get('/currency'" in inventory,
+          and "UNRELATED_REPORT_BODY" not in inventory and "Route::get('/report'" in inventory,
           "an /api route in the task keeps its multiline aliased contracts, excludes unrelated route bodies")
     put_contract("app/Services/TaskIndexService.php",
                  "<?php\nOVERSIZED_CONTRACT\n" + "x" * nodes._MAX_QUOTED_FILE_CHARS)
@@ -3014,41 +3014,41 @@ print("\n── Inventory code search for the literals an issue quotes ──")
 cs = tempfile.mkdtemp(prefix="nesti-search-")
 try:
     _put(cs, "backend/artisan")
-    _put(cs, "backend/app/Services/vendor/acme/Money.php", "<?php\n$c = 'currency=\"TRY\"';\n")
-    _put(cs, "backend/app/Services/Limits.php", "<?php\nconst RETRY_LIMIT = 3; // ENTRY point\n")
+    _put(cs, "backend/app/Services/vendor/acme/Money.php", "<?php\n$c = 'size=\"LARGE\"';\n")
+    _put(cs, "backend/app/Services/Limits.php", "<?php\nconst ENLARGE_LIMIT = 3; // LARGEST point\n")
     _put(cs, "frontend/package.json", json.dumps({"dependencies": {"vue": "^3.5.0"}}))
-    _put(cs, "frontend/src/node_modules/lib/Input.vue", '<InputNumber currency="TRY" />\n')
-    _put(cs, "frontend/src/pages/ApartmentForm.vue", '<template>\n  <InputNumber currency="TRY" />\n</template>\n')
-    _put(cs, "frontend/src/pages/ExpenseSettings.vue", '<template>\n  <InputNumber currency="TRY" />\n</template>\n')
-    _put(cs, "frontend/src/pages/transactions/TransactionForm.vue",
-         "<script setup>\nconst max = 'The amount cannot exceed TRY 1,000,000.'\n</script>\n<template>\n"
-         '  <InputNumber v-model="amount" currency="TRY" />\n</template>\n')
+    _put(cs, "frontend/src/node_modules/lib/Input.vue", '<InputText size="LARGE" />\n')
+    _put(cs, "frontend/src/pages/WidgetForm.vue", '<template>\n  <InputText size="LARGE" />\n</template>\n')
+    _put(cs, "frontend/src/pages/ReportSettings.vue", '<template>\n  <InputText size="LARGE" />\n</template>\n')
+    _put(cs, "frontend/src/pages/orders/OrderForm.vue",
+         "<script setup>\nconst note = 'Labels stay LARGE on small screens.'\n</script>\n<template>\n"
+         '  <InputText v-model="label" size="LARGE" />\n</template>\n')
     _cs_layout = {"backend": "backend", "frontend": "frontend"}
-    _cs_task = ('Show amounts in EUR in ApartmentForm.vue, the expense settings page and the transaction form '
-                '(`currency="TRY"` on the InputNumber fields).')
+    _cs_task = ('Show compact fields in WidgetForm.vue, the report settings page and the order form '
+                '(`size="LARGE"` on the InputText fields).')
     _cs_search: dict = {}
     _cs_ctx = nodes._repo_inventory(cs, _cs_layout, "frontend", _cs_task, search=_cs_search)
     check(all(f"Current frontend/src/pages/{p} (complete)" in _cs_ctx
-              for p in ("ApartmentForm.vue", "ExpenseSettings.vue", "transactions/TransactionForm.vue"))
-          and "frontend/src/pages/transactions/TransactionForm.vue:5:" in _cs_ctx
-          and "Code search" in _cs_ctx and _cs_search == {"terms": ['currency="TRY"'], "files": 3, "hits": 3},
+              for p in ("WidgetForm.vue", "ReportSettings.vue", "orders/OrderForm.vue"))
+          and "frontend/src/pages/orders/OrderForm.vue:5:" in _cs_ctx
+          and "Code search" in _cs_ctx and _cs_search == {"terms": ['size="LARGE"'], "files": 3, "hits": 3},
           "a quoted literal finds every file holding it: all three forms quoted and listed path:line")
     check("node_modules" not in _cs_ctx.split("Code search")[1] and "Money.php" not in _cs_ctx,
           "node_modules and vendor are never searched")
     _cs_word: dict = {}
-    _cs_ctx = nodes._repo_inventory(cs, _cs_layout, "fullstack", "Replace the `TRY` symbol", search=_cs_word)
+    _cs_ctx = nodes._repo_inventory(cs, _cs_layout, "fullstack", "Replace the `LARGE` size", search=_cs_word)
     check(_cs_word["files"] == 3 and "Limits.php" not in _cs_ctx.split("Code search")[1]
-          and "TransactionForm.vue:2:" in _cs_ctx,
-          "an identifier-like term never matches inside RETRY_LIMIT or ENTRY")
+          and "OrderForm.vue:2:" in _cs_ctx,
+          "an identifier-like term never matches inside ENLARGE_LIMIT or LARGEST")
     _cs_plain: dict = {}
-    _cs_none = nodes._repo_inventory(cs, _cs_layout, "frontend", "Show amounts in EUR in ApartmentForm.vue.",
+    _cs_none = nodes._repo_inventory(cs, _cs_layout, "frontend", "Show compact fields in WidgetForm.vue.",
                                      search=_cs_plain)
     check("Code search" not in _cs_none and _cs_plain["terms"] == []
           and _cs_none == nodes._repo_inventory(cs, _cs_layout, "frontend",
-                                                "Show amounts in EUR in ApartmentForm.vue."),
+                                                "Show compact fields in WidgetForm.vue."),
           "an issue without code spans gets no Code search section, inventory unchanged")
-    check(nodes._search_terms("Use `src/pages/X.vue`, `id`, `null`, `123`, `currency=\"TRY\"`\n"
-                              "```\n`inside fence`\n```") == ['currency="TRY"'],
+    check(nodes._search_terms("Use `src/pages/X.vue`, `id`, `null`, `123`, `size=\"LARGE\"`\n"
+                              "```\n`inside fence`\n```") == ['size="LARGE"'],
           "paths, generic words, short or letterless spans and fenced code are not search terms")
 finally:
     shutil.rmtree(cs, ignore_errors=True)

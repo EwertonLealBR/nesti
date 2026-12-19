@@ -349,7 +349,7 @@ class StarterKitTests(AuthProfileCase):
 
 class BootstrapNodeTests(AuthProfileCase):
     def bootstrap(self, planner: Planner) -> tuple[dict, list[str]]:
-        state = {"issue_id": 7, "subject": "Show the apartments", "issue": {"description": "Add a page."},
+        state = {"issue_id": 7, "subject": "Show the widgets", "issue": {"description": "Add a page."},
                  "layout": {"backend": "backend", "frontend": None}, "repo_path": str(self.repo), "workspace": ""}
         existing = {"success": True, "result": {"created": False, "mode": "top-up", "reason": "existing app",
                                                 "output": ""}}
