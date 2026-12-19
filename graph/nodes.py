@@ -140,8 +140,9 @@ _EPISODE_QUERY_CHARS = 1200
 
 # Corrective feedback for an unapplied coding response, before any test layer.
 _NO_FILE_BLOCKS_OUTPUT = (
-    "No file changes could be applied or tested. Output each created or "
-    "modified file in full using '### FILE: <path>' blocks and each requested "
+    "No file changes could be applied or tested. Output each created file in "
+    "full using '### FILE: <path>' blocks, each change to an existing file as "
+    "'### EDIT: <path>' search/replace pairs (or a FILE block) and each requested "
     "physical removal using '### DELETE: <path>' directives."
 )
 
@@ -1623,9 +1624,10 @@ def node_code(state: IssueState) -> dict:
         user_prompt += (
             "\n\n## Previous attempt's change set\n"
             + "\n".join(f"- `{path}`" for path in previous_files)
-            + "\nRe-emit every file above that the feature still needs, even if unchanged. "
-            "A test-only correction still needs the component and E2E FILE blocks. "
-            "Omit a path only to deliberately revert that change; retain required DELETE directives."
+            + "\nName every path above that the feature still needs: KEEP a change that is "
+            "already right, EDIT or FILE one that needs correcting. A test-only correction still "
+            "keeps the component and E2E files. Omit a path only to deliberately revert that "
+            "change; retain required DELETE directives."
         )
     change_set_chars = len(user_prompt) - base_user_chars
     feedback = ""
@@ -1671,7 +1673,8 @@ def node_code(state: IssueState) -> dict:
     # Static file application needs neither a Docker client nor a container.
     apply_error = ""
     try:
-        files_written, written = DockerRunner.write_files(code_response, state["repo_path"], skeletons or ())
+        files_written, written = DockerRunner.write_files(
+            code_response, state["repo_path"], skeletons or (), previous=previous_files)
     except ValueError as exc:
         files_written, written = False, []
         apply_error = f"File changes rejected: {exc}"

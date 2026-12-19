@@ -176,6 +176,19 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertEqual(first[:cut], retry[:cut])
         self.assertIn("## Approved Implementation Plan", first[:cut])
 
+    def test_code_output_format_documents_the_forms_the_writer_parses(self) -> None:
+        import docker_runner
+
+        for scope in prompts.SCOPES:
+            with self.subTest(scope=scope):
+                system = prompts._coding_system_prompt(scope, "", SPA)
+                found = {name for match in docker_runner._FILE_CHANGE_PATTERN.finditer(system)
+                         for name in ("write", "edit", "delete", "keep") if match.group(name)}
+                self.assertEqual(found, {"write", "edit", "delete", "keep"})
+                edit = next(m for m in docker_runner._FILE_CHANGE_PATTERN.finditer(system) if m.group("edit"))
+                self.assertEqual(len(list(docker_runner._EDIT_PAIR.finditer(edit.group("pairs")))), 1)
+                self.assertNotIn("### EDIT:", prompts._planning_system_prompt(scope, "", SPA))
+
     def test_plugin_skills_enter_their_phase_verbatim_before_task_scope(self) -> None:
         for phase, builder, args in BUILDERS:
             bound = [skill for skill in PLUGINS if phase in skill["phases"]]

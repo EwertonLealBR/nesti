@@ -1735,7 +1735,7 @@ with patch.dict(os.environ, {
         for _bad_payload in (
             {"error": {"code": 429, "message": "quota exhausted"}},
             {"choices": [{"message": {"content": None}, "finish_reason": "stop"}]},
-            {"choices": [{"message": {"content": "partial file"}, "finish_reason": "length"}]},
+            {"choices": [{"message": {"content": "filtered"}, "finish_reason": "content_filter"}]},
         ):
             _model_http.return_value.json.return_value = _bad_payload
             try:
@@ -1743,7 +1743,18 @@ with patch.dict(os.environ, {
                 _bad_rejected = False
             except RuntimeError:
                 _bad_rejected = True
-            check(_bad_rejected, "error, empty and truncated responses cannot count as generated code")
+            check(_bad_rejected, "error, empty and filtered responses cannot count as generated code")
+        _model_http.reset_mock()
+        _model_http.return_value.json.side_effect = [
+            {"choices": [{"message": {"content": "line 1\npart"}, "finish_reason": "length"}]},
+            {"choices": [{"message": {"content": "line 2\n"}, "finish_reason": "stop"}]},
+        ]
+        _continued_text = _openrouter.generate_code("s", "u")
+        _continued_sent = _model_http.call_args.kwargs["json"]["messages"]
+        check(_continued_text == "line 1\nline 2\n" and _model_http.call_count == 2
+              and _continued_sent[-2] == {"role": "assistant", "content": "line 1\n"},
+              "a reply cut off at the output limit is continued from its last complete line and joined")
+        _model_http.return_value.json.side_effect = None
 
         _transport_urls = []
 
@@ -2792,6 +2803,103 @@ try:
 finally:
     shutil.rmtree(mono, ignore_errors=True)
 
+print("\n── write_files: EDIT pairs, KEEP, trailing unterminated blocks ──")
+
+
+def _edit_block(path, *pairs):
+    return f"### EDIT: {path}\n" + "".join(
+        f"<<<<<<< SEARCH\n{search}=======\n{replace}>>>>>>> REPLACE\n" for search, replace in pairs)
+
+
+def _write_error(output, root, **kw):
+    try:
+        DockerRunner.write_files(output, root, **kw)
+    except ValueError as exc:
+        return str(exc)
+    return ""
+
+
+ed = tempfile.mkdtemp(prefix="nesti-edit-")
+try:
+    _routes = "<?php\nRoute::get('/a', A::class);\nRoute::get('/b', B::class);\n"
+    _put(ed, "routes/api.php", _routes)
+    _put(ed, "database/migrations/2024_01_01_create_x.php", "<?php\n// up\n")
+    Path(ed, "win.php").write_bytes(b"<?php\r\n$a = 1;\r\n")
+    _snapshot = lambda: {p: Path(ed, p).read_bytes() for p in ("routes/api.php", "win.php")}
+    _before = _snapshot()
+
+    _new = "### FILE: app/New.php\n```php\n<?php\n```\n\n"
+    for _search, _count in (("Route::get('/c', C::class);\n", 0), ("::class);\n", 2)):
+        _err = _write_error(_new + _edit_block("routes/api.php", (_search, "x\n")), ed)
+        check(f"matches {_count} times" in _err and "routes/api.php" in _err and repr(_search.strip()) in _err
+              and _snapshot() == _before and not Path(ed, "app/New.php").exists(),
+              f"an EDIT SEARCH matching {_count} times is rejected by path and first line; nothing is written")
+    _err = _write_error(_edit_block("app/Missing.php", ("a\n", "b\n")), ed)
+    check("does not exist" in _err, "EDIT on a missing file is rejected")
+    _err = _write_error(_edit_block("database/migrations/2024_01_01_create_x.php", ("// up\n", "// down\n")), ed)
+    check("Migrations cannot be edited" in _err, "EDIT on a migration is rejected")
+    _err = _write_error(_edit_block("routes/api.php", ("<?php\n", "<?php\n")) + _new.replace("app/New.php", "routes/api.php"), ed)
+    check("conflicting" in _err and _snapshot() == _before, "EDIT plus FILE for one path is a conflict")
+    _err = _write_error("### FILE: a.php\nno fence\n" + _new, ed)
+    check("Malformed" in _err and not Path(ed, "app/New.php").exists(),
+          "a FILE block without its fence in the middle still raises")
+    _err = _write_error("### FILE: a.php\n```php\n<?php\n" + _new, ed)
+    check("Malformed" in _err and not Path(ed, "app/New.php").exists(),
+          "a FILE block missing its closing fence never swallows the next block")
+    _err = _write_error("### EDIT: routes/api.php\n<<<<<<< SEARCH\nRoute\n" + _new, ed)
+    check("Malformed EDIT block for routes/api.php" in _err, "an unclosed EDIT pair in the middle raises")
+    _a, _b = "Route::get('/a', A::class);\n", "Route::get('/b', B::class);\n"
+    for _label, _broken in (
+        ("'>>>>>>> REPLACE'", f"<<<<<<< SEARCH\n{_a}=======\nx\n"),
+        ("'======='", f"<<<<<<< SEARCH\n{_a}x\n>>>>>>> REPLACE\n"),
+    ):
+        _err = _write_error(
+            f"### EDIT: routes/api.php\n{_broken}<<<<<<< SEARCH\n{_b}=======\ny\n>>>>>>> REPLACE\n" + _new, ed)
+        check("Malformed EDIT block for routes/api.php" in _err and "inside its SEARCH/REPLACE text" in _err
+              and _snapshot() == _before and not Path(ed, "app/New.php").exists(),
+              f"a pair missing its {_label} line never runs on into the next pair; nothing is written")
+
+    _ok, _written = DockerRunner.write_files(
+        _edit_block("routes/api.php",
+                    ("Route::get('/a', A::class);\r\n", "Route::get('/a', A::class);\r\nRoute::get('/a2', A2::class);\n"),
+                    ("Route::get('/a2', A2::class);\n", "Route::get('/a3', A3::class);\n"))
+        + _edit_block("win.php", ("$a = 1;\n", "$a = 2;\n")), ed)
+    check(_ok and _written == ["routes/api.php", "win.php"]
+          and Path(ed, "routes/api.php").read_text()
+          == "<?php\nRoute::get('/a', A::class);\nRoute::get('/a3', A3::class);\nRoute::get('/b', B::class);\n"
+          and Path(ed, "win.php").read_bytes() == b"<?php\r\n$a = 2;\r\n",
+          "EDIT pairs apply in order, each to the previous result, keeping CRLF line endings")
+
+    _err = _write_error("### KEEP: routes/api.php\n", ed)
+    check("KEEP routes/api.php" in _err, "KEEP outside the previous change set is rejected")
+    _ok, _written = DockerRunner.write_files("### KEEP: ./routes/api.php\n", ed, previous=["routes/api.php"])
+    check(_ok and _written == ["routes/api.php"], "KEEP retains a previous change and reports its path")
+
+    _warned = _ScopeLines("Dropped the unterminated")
+    logging.getLogger("docker_runner").addHandler(_warned)
+    try:
+        _ok, _written = DockerRunner.write_files(_new + "### FILE: app/Cut.php\n```php\n<?php\n// cut", ed)
+        check(_ok and _written == ["app/New.php"] and Path(ed, "app/New.php").is_file()
+              and not Path(ed, "app/Cut.php").exists() and "app/Cut.php" in " ".join(_warned.lines),
+              "an unterminated trailing FILE block is dropped with a warning; earlier blocks apply")
+        _ok, _written = DockerRunner.write_files(
+            _new.replace("New", "New2") + _edit_block("routes/api.php", ("<?php\n", "<?php\n// x\n"))
+            + "<<<<<<< SEARCH\nRoute::get('/b'", ed)
+        check(_ok and _written == ["app/New2.php"] and "<?php\n// x" not in Path(ed, "routes/api.php").read_text()
+              and len(_warned.lines) == 2 and "routes/api.php" in _warned.lines[1],
+              "a trailing EDIT block with an unclosed pair is dropped whole, with a warning")
+        _ok, _written = DockerRunner.write_files(
+            _new.replace("New", "New3") + "### FILE: routes/api.php\n```php\n<?php\n", ed,
+            previous=["app/New3.php", "routes/api.php"])
+        check(_ok and _written == ["app/New3.php", "routes/api.php"]
+              and Path(ed, "routes/api.php").read_text().startswith("<?php\nRoute::get('/a', A::class);")
+              and "previous attempt's change to it is kept" in _warned.lines[-1],
+              "a dropped trailing block for a previous path is kept, never reverted")
+    finally:
+        logging.getLogger("docker_runner").removeHandler(_warned)
+finally:
+    shutil.rmtree(ed, ignore_errors=True)
+
 print("\n── Backend code prompt carries routing and test conventions ──")
 from prompt_builder import build_code_prompt             # noqa: E402
 conv = tempfile.mkdtemp(prefix="nesti-conv-")
@@ -2863,6 +2971,13 @@ try:
         _sk_error = str(exc)
     check("skeleton" in _sk_error and Path(sk, _sk_controller).read_text() == _sk_before,
           "write_files refuses a FILE block for a skeleton-quoted file and leaves it untouched")
+    _sk_ok, _ = DockerRunner.write_files(
+        f"### EDIT: {_sk_controller}\n<<<<<<< SEARCH\n        return ['ELIDED_MARKER'];\n=======\n"
+        "        return ['EDITED'];\n>>>>>>> REPLACE\n", sk, [_sk_controller])
+    check(_sk_ok and "EDITED" in Path(sk, _sk_controller).read_text()
+          and "RULES_MARKER" in Path(sk, _sk_controller).read_text(),
+          "an EDIT on a skeleton-quoted file matches the real file and keeps the elided bodies")
+    Path(sk, _sk_controller).write_text(_sk_before)
     if code_skeleton._parser() is not None:
         _task = "List the orders"
         _plain = nodes._repo_inventory(sk, _sk_layout, "backend", _task)

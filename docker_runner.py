@@ -24,14 +24,26 @@ import docker
 import requests
 
 logger = logging.getLogger(__name__)
+_HEADER = r"^###[ \t]*(?:FILE|EDIT|DELETE|KEEP):"
+# A FILE body never spans another header line, so a block missing its closing
+# fence stays uncovered instead of swallowing the next block. An EDIT block
+# runs to the next header (or the end); its pairs are parsed by _EDIT_PAIR.
 _FILE_CHANGE_PATTERN = re.compile(
     r"^###[ \t]*(?:"
     r"FILE:[ \t]*(?P<write>[^\r\n]+)\r?\n"
-    r"```[^\r\n]*\r?\n(?P<body>.*?)^```[ \t]*\r?$"
-    r"|DELETE:[ \t]*(?P<delete>[^\r\n]+)\r?$)",
+    rf"```[^\r\n]*\r?\n(?P<body>(?:(?!{_HEADER}).)*?)^```[ \t]*\r?$"
+    rf"|EDIT:[ \t]*(?P<edit>[^\r\n]+)\r?\n(?P<pairs>(?:(?!{_HEADER}).)*)"
+    r"|DELETE:[ \t]*(?P<delete>[^\r\n]+)\r?$"
+    r"|KEEP:[ \t]*(?P<keep>[^\r\n]+)\r?$)",
     re.MULTILINE | re.DOTALL,
 )
-_FILE_CHANGE_HEADER = re.compile(r"^###[ \t]*(?:FILE|DELETE):", re.MULTILINE)
+_FILE_CHANGE_HEADER = re.compile(_HEADER, re.MULTILINE)
+_EDIT_PAIR = re.compile(
+    r"^<<<<<<< SEARCH[ \t]*\r?\n(?P<search>.*?)^=======[ \t]*\r?\n"
+    r"(?P<replace>.*?)^>>>>>>> REPLACE[ \t]*\r?$",
+    re.MULTILINE | re.DOTALL,
+)
+_EDIT_MARKER = re.compile(r"^(?:<<<<<<< SEARCH|=======|>>>>>>> REPLACE)[ \t]*\r?$", re.MULTILINE)
 
 
 # ---------------------------------------------------------------------------
@@ -502,46 +514,76 @@ class DockerRunner:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def write_files(llm_output: str, workspace_path: str,
-                    skeletons: Iterable[str] = ()) -> tuple[bool, list[str]]:
-        """Apply FILE bodies and explicit DELETE directives inside the workspace.
+    def write_files(llm_output: str, workspace_path: str, skeletons: Iterable[str] = (),
+                    previous: Iterable[str] = ()) -> tuple[bool, list[str]]:
+        """Apply FILE bodies, EDIT pairs and DELETE/KEEP directives inside the workspace.
 
         Return whether any operations were accepted and their repo-relative
-        paths, including deletions for test gates and retry restoration.
-        Validate the complete response before mutation; invalid declarations
-        raise ValueError. DELETE is idempotent but never removes directories,
-        symlinks, Git metadata or migrations. A FILE block for a path in
-        *skeletons* (quoted to the coder with method bodies elided) raises
-        ValueError; DELETE stays allowed.
+        paths, including deletions and kept paths for test gates and retry
+        restoration. Validate the complete response before mutation; invalid
+        declarations raise ValueError. A trailing block the output ends in
+        before closing it (a reply cut off at the output limit) is dropped with
+        a warning; earlier complete blocks still apply.
+
+        EDIT replaces each SEARCH text, which must occur exactly once in the
+        file as it stands after the block's earlier pairs; it needs an existing
+        file outside the migrations. DELETE is idempotent but never removes
+        directories, symlinks, Git metadata or migrations. KEEP retains the
+        previous attempt's change to a path in *previous* without touching it.
+        A FILE block for a path in *skeletons* (quoted to the coder with method
+        bodies elided) raises ValueError; EDIT, DELETE and KEEP stay allowed.
         """
         skeletons = frozenset(skeletons)
+        previous = frozenset(Path(p).as_posix() for p in previous)
         matches = list(_FILE_CHANGE_PATTERN.finditer(llm_output))
-        for header in _FILE_CHANGE_HEADER.finditer(llm_output):
-            if not any(match.start() <= header.start() < match.end() for match in matches):
-                raise ValueError("Malformed FILE block or DELETE directive.")
+        uncovered = [header for header in _FILE_CHANGE_HEADER.finditer(llm_output)
+                     if not any(match.start() <= header.start() < match.end() for match in matches)]
+        # The path of a dropped trailing block the previous attempt changed: kept, never reverted.
+        kept_dropped: str | None = None
+        if uncovered:
+            last = uncovered[-1]
+            if len(uncovered) > 1 or any(match.start() > last.start() for match in matches):
+                raise ValueError("Malformed FILE/EDIT block or DELETE/KEEP directive.")
+            raw = llm_output[last.end():].split("\n", 1)[0].strip()
+            kind = last.group(0).lstrip("#").strip().rstrip(":")
+            kept_dropped = DockerRunner._drop_trailing(
+                kind, Path(raw.replace("\\", "/")).as_posix() if raw else "(no path)", previous)
         if not matches:
-            logger.warning("No FILE blocks or DELETE directives found in LLM output.")
+            logger.warning("No FILE/EDIT blocks or DELETE/KEEP directives found in LLM output.")
             return False, []
 
         root = Path(workspace_path).resolve(strict=True)
-        operations: dict[str, tuple[Path, str | None]] = {}
+        # path → (action, target, content); action is "write", "edit", "delete" or "keep".
+        operations: dict[str, tuple[str, Path, str]] = {}
         for match in matches:
-            deleting = match.group("delete") is not None
-            raw = (match.group("delete") if deleting else match.group("write")).strip()
+            action = next(name for name in ("write", "edit", "delete", "keep") if match.group(name) is not None)
+            raw = match.group(action).strip()
             relative = Path(raw.replace("\\", "/"))
             if (relative.is_absolute() or not relative.parts
                     or any(part in ("..", ".git") for part in relative.parts)):
                 raise ValueError(f"File change path must stay inside the repository: {raw!r}")
             path = relative.as_posix()
+            pairs: list[re.Match] = []
+            if action == "edit":
+                pairs = DockerRunner._edit_pairs(path, match.group("pairs"), match.end() == len(llm_output))
+                if not pairs:
+                    kept_dropped = DockerRunner._drop_trailing("EDIT", path, previous)
+                    continue
             if path in operations:
                 raise ValueError(f"Duplicate or conflicting file changes for {path}.")
-            if not deleting and path in skeletons:
+            if action == "write" and path in skeletons:
                 raise ValueError(
                     f"{path} was quoted as a skeleton with method bodies elided, so its FILE block would drop code; "
-                    "the next attempt quotes it complete.")
-            if deleting and any(relative.parts[i:i + 2] == ("database", "migrations")
-                                for i in range(len(relative.parts) - 1)):
+                    "change it with EDIT, or the next attempt quotes it complete.")
+            migration = any(relative.parts[i:i + 2] == ("database", "migrations")
+                            for i in range(len(relative.parts) - 1))
+            if action == "delete" and migration:
                 raise ValueError(f"Migrations cannot be deleted: {path}.")
+            if action == "edit" and migration:
+                raise ValueError(f"Migrations cannot be edited: {path}; add a new migration instead.")
+            if action == "keep" and path not in previous:
+                raise ValueError(
+                    f"KEEP {path}: not in the previous attempt's change set; use FILE or EDIT to change it.")
             target = root
             for part in relative.parts:
                 target /= part
@@ -549,17 +591,91 @@ class DockerRunner:
                     raise ValueError(f"File changes cannot traverse symlinks: {path}.")
             if target.exists() and not target.is_file():
                 raise ValueError(f"File changes require a file, not a directory: {path}.")
-            operations[path] = (target, None if deleting else match.group("body"))
+            content = match.group("body") if action == "write" else ""
+            if action == "edit":
+                content = DockerRunner._edited(path, target, pairs)
+            operations[path] = (action, target, content)
 
+        if not operations:
+            logger.warning("No FILE/EDIT blocks or DELETE/KEEP directives found in LLM output.")
+            return False, []
+        if kept_dropped is not None and kept_dropped not in operations:
+            operations[kept_dropped] = ("keep", root / kept_dropped, "")
         for path in operations:
             if any(parent.as_posix() in operations for parent in Path(path).parents):
                 raise ValueError(f"Overlapping file change paths: {path}.")
-        for path, (target, content) in operations.items():
-            if content is None:
+        for path, (action, target, content) in operations.items():
+            if action == "delete":
                 target.unlink(missing_ok=True)
                 logger.info("Deleted file: %s", path)
-            else:
+            elif action == "write":
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8")
                 logger.debug("Wrote %s", path)
+            elif action == "edit":
+                # read_text() turned CRLF into LF for matching; write the file's own line endings back.
+                crlf = b"\r\n" in target.read_bytes()
+                target.write_text(content, encoding="utf-8", newline="\r\n" if crlf else None)
+                logger.debug("Edited %s", path)
         return True, list(operations)
+
+    @staticmethod
+    def _drop_trailing(kind: str, path: str, previous: frozenset[str]) -> str | None:
+        """Log the unterminated block the output ends in; *path* when the previous attempt changed it (kept)."""
+        kept = path in previous
+        logger.warning("Dropped the unterminated trailing %s block for %s (response cut off)%s.", kind, path,
+                       "; the previous attempt's change to it is kept" if kept else "")
+        return path if kept else None
+
+    @staticmethod
+    def _edit_pairs(path: str, region: str, trailing: bool) -> list[re.Match]:
+        """The complete SEARCH/REPLACE pairs of one EDIT block; [] for a malformed trailing block (cut off).
+
+        A marker line outside a pair, or inside a pair's SEARCH/REPLACE text (a pair missing its
+        '=======' or '>>>>>>> REPLACE' line runs on into the next one), makes the block malformed.
+        """
+        pairs = list(_EDIT_PAIR.finditer(region))
+        problem = "" if pairs else "it has no complete SEARCH/REPLACE pair"
+        cursor = 0
+        for number, pair in enumerate(pairs, 1):
+            inner = _EDIT_MARKER.search(pair.group("search")) or _EDIT_MARKER.search(pair.group("replace"))
+            if _EDIT_MARKER.search(region, cursor, pair.start()):
+                problem = f"a marker line before pair #{number} sits outside a SEARCH/REPLACE pair"
+            elif inner:
+                problem = (f"pair #{number} contains a {inner.group(0).strip()!r} line inside its "
+                           "SEARCH/REPLACE text")
+            if problem:
+                break
+            cursor = pair.end()
+        if not problem and _EDIT_MARKER.search(region, cursor):
+            problem = "its last pair is not closed"
+        if not problem:
+            return pairs
+        if trailing:
+            return []
+        raise ValueError(
+            f"Malformed EDIT block for {path}: {problem}; every pair needs exactly one '<<<<<<< SEARCH', "
+            "'=======' and '>>>>>>> REPLACE' line, in that order.")
+
+    @staticmethod
+    def _edited(path: str, target: Path, pairs: list[re.Match]) -> str:
+        """The content of *target* after applying *pairs* in order, each SEARCH matching exactly once."""
+        if not target.is_file():
+            raise ValueError(f"EDIT {path}: the file does not exist; create it with a FILE block.")
+        try:
+            content = target.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"EDIT {path}: not a UTF-8 text file; use a FILE block.") from exc
+        for number, pair in enumerate(pairs, 1):
+            search = pair.group("search").replace("\r\n", "\n")
+            if not search:
+                raise ValueError(f"EDIT {path}: SEARCH #{number} is empty; it must copy existing lines.")
+            count = content.count(search)
+            if count != 1:
+                first = next((line for line in search.splitlines() if line.strip()), search)
+                raise ValueError(
+                    f"EDIT {path}: SEARCH #{number} starting {first!r} matches {count} times in the current "
+                    "file (after the block's earlier pairs), not exactly once. Copy it verbatim from the "
+                    f"Current {path} quote, adding neighbouring lines until it is unique, or emit a FILE block.")
+            content = content.replace(search, pair.group("replace").replace("\r\n", "\n"), 1)
+        return content

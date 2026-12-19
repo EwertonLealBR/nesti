@@ -31,6 +31,7 @@ import re
 import time
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 
 import anthropic
 import requests
@@ -46,6 +47,13 @@ from telegram_notifier import notify as telegram_notify
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_TOKENS = int(os.environ.get("DEFAULT_MAX_TOKENS", "16000"))
+# Follow-up requests for a reply cut off at max_tokens, per call.
+_MAX_CONTINUATIONS = 2
+_CONTINUE_PROMPT = (
+    "Your reply above was cut off at the output limit; it is shown up to its last complete line. "
+    "Continue it from the next line: output only the remaining text, without repeating any line "
+    "above and without any preamble."
+)
 
 
 def _text_chars(content: str | list[dict]) -> int:
@@ -101,6 +109,35 @@ def _anthropic_text(provider: str, data: dict) -> str:
             f"{provider} returned no text (stop_reason={data.get('stop_reason')!r}, "
             f"blocks={[b.get('type') for b in blocks]})"
         )
+    return text
+
+
+def _continued(
+    provider: str, send: Callable[[list[dict]], tuple[str, bool]], messages: list[dict]
+) -> str:
+    """The reply to *messages*, continued while it is cut off at the output limit.
+
+    *send* posts one conversation and returns ``(text, truncated)``. A
+    truncated reply, cut back to its last complete line, is resent as the
+    assistant turn with a user turn asking for the rest (assistant prefill is
+    rejected by newer Claude models), at most _MAX_CONTINUATIONS times; the
+    parts are joined. A reply still truncated at the cap is returned cut back to
+    its last complete line, so a half-written directive line never reaches the
+    FILE-block parser.
+    """
+    text, truncated = send(messages)
+    for number in range(1, _MAX_CONTINUATIONS + 1):
+        if not truncated:
+            return text
+        text = text[:text.rfind("\n") + 1] or text
+        logger.info("%s reply hit the output limit – continuation %d/%d …", provider, number, _MAX_CONTINUATIONS)
+        more, truncated = send([
+            *messages, {"role": "assistant", "content": text}, {"role": "user", "content": _CONTINUE_PROMPT},
+        ])
+        text += more
+    if truncated:
+        text = text[:text.rfind("\n") + 1] or text
+        logger.warning("%s reply is still cut off after %d continuation(s).", provider, _MAX_CONTINUATIONS)
     return text
 
 
@@ -264,14 +301,15 @@ class _OllamaBase(BaseLLMClient):
             ] + payload_messages
 
         url = f"{self.base_url}/chat/completions"
-        payload = {
-            "model": self.model,
-            "messages": payload_messages,
-            "max_tokens": _DEFAULT_MAX_TOKENS,
-            "temperature": 0.7,
-            "think": False,
-        }
-        try:
+
+        def send(history: list[dict]) -> tuple[str, bool]:
+            payload = {
+                "model": self.model,
+                "messages": history,
+                "max_tokens": _DEFAULT_MAX_TOKENS,
+                "temperature": 0.7,
+                "think": False,
+            }
             resp = _post_json(
                 self.name, url,
                 json=payload,
@@ -281,14 +319,18 @@ class _OllamaBase(BaseLLMClient):
             resp.raise_for_status()
             data = resp.json()
             _log_usage(self.name, data.get("usage"))
-            text: str = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            text: str = choice["message"]["content"]
             logger.debug(
                 "%s responded (%d chars, %d message(s) sent).",
                 self.name,
                 len(text),
-                len(payload_messages),
+                len(history),
             )
-            return text
+            return text, choice.get("finish_reason") == "length" and bool(text)
+
+        try:
+            return _continued(self.name, send, payload_messages)
         except requests.exceptions.RequestException as exc:
             raise RuntimeError(f"{self.name} API error: {exc}") from exc
 
@@ -381,11 +423,12 @@ class OpenRouterLLMClient(BaseLLMClient):
         if not any(message.get("role") == "system" for message in payload_messages):
             payload_messages = [{"role": "system", "content": system_prompt}] + payload_messages
         logger.info("Requesting response from OpenRouter (%s) …", model)
-        try:
+
+        def send(history: list[dict]) -> tuple[str, bool]:
             response = _post_json(
                 self.name, f"{OPENROUTER_API_BASE}/chat/completions",
                 headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-                json={"model": model, "messages": payload_messages, "max_tokens": _DEFAULT_MAX_TOKENS},
+                json={"model": model, "messages": history, "max_tokens": _DEFAULT_MAX_TOKENS},
                 timeout=self.timeout,
             )
             response.raise_for_status()
@@ -394,11 +437,15 @@ class OpenRouterLLMClient(BaseLLMClient):
             if data.get("error"):
                 raise RuntimeError(f"OpenRouter API error: {data['error']}")
             choice = data["choices"][0]
-            if choice.get("finish_reason") in ("length", "error", "content_filter"):
+            if choice.get("finish_reason") in ("error", "content_filter"):
                 raise RuntimeError(f"OpenRouter did not complete the response: {choice['finish_reason']}")
             text = choice["message"]["content"]
             if not isinstance(text, str) or not text.strip():
                 raise RuntimeError("OpenRouter returned no text output.")
+            return text, choice.get("finish_reason") == "length"
+
+        try:
+            text = _continued(self.name, send, payload_messages)
         except requests.RequestException as exc:
             raise RuntimeError(f"OpenRouter API error: {exc}") from exc
         except (KeyError, IndexError, TypeError, ValueError) as exc:
@@ -423,7 +470,7 @@ class OpenRouterLLMClient(BaseLLMClient):
         user_prompt: str,
         messages: list[dict] | None = None,
     ) -> str:
-        """Generate complete FILE blocks using the current model selection."""
+        """Generate FILE/EDIT blocks using the current model selection."""
         return self._call(system_prompt, user_prompt, messages)
 
 
@@ -468,20 +515,25 @@ class DeepSeekLLMClient(BaseLLMClient):
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
         }
-        payload = {
-            "model": self.model,
-            "messages": payload_messages,
-            "max_tokens": _DEFAULT_MAX_TOKENS,
-            "temperature": 0.7,
-        }
-        try:
+
+        def send(history: list[dict]) -> tuple[str, bool]:
+            payload = {
+                "model": self.model,
+                "messages": history,
+                "max_tokens": _DEFAULT_MAX_TOKENS,
+                "temperature": 0.7,
+            }
             resp = _post_json(self.name, url, json=payload, headers=headers, timeout=self.timeout)
             resp.raise_for_status()
             data = resp.json()
             _log_usage(self.name, data.get("usage"))
-            text: str = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            text: str = choice["message"]["content"]
             logger.debug("DeepSeek responded (%d chars).", len(text))
-            return text
+            return text, choice.get("finish_reason") == "length" and bool(text)
+
+        try:
+            return _continued(self.name, send, payload_messages)
         except requests.exceptions.RequestException as exc:
             raise RuntimeError(f"DeepSeek API error: {exc}") from exc
 
@@ -559,14 +611,20 @@ class AnthropicLLMClient(BaseLLMClient):
                 "request": [lambda request: _log_request(self.name, payload, request.content)],
             }),
         )
-        try:
-            message = client.messages.create(**payload)
-        except anthropic.APIError:
-            _log_usage(self.name, None)
-            raise
-        usage = getattr(message, "usage", None)
-        _log_usage(self.name, usage.model_dump() if usage is not None else None)
-        return _anthropic_text(self.name, message.model_dump())
+
+        def send(history: list[dict]) -> tuple[str, bool]:
+            payload["messages"] = history  # the request hook measures the payload actually sent
+            try:
+                message = client.messages.create(**payload)
+            except anthropic.APIError:
+                _log_usage(self.name, None)
+                raise
+            usage = getattr(message, "usage", None)
+            _log_usage(self.name, usage.model_dump() if usage is not None else None)
+            data = message.model_dump()
+            return _anthropic_text(self.name, data), data.get("stop_reason") == "max_tokens"
+
+        return _continued(self.name, send, msg_list)
 
     def generate_plan(
         self,
@@ -748,29 +806,33 @@ class ClaudeConsumerClient(_ConsumerLLMBase):
         system = [{"type": "text", "text": self._SYSTEM_PREFIX}]
         if system_prompt:  # Anthropic rejects empty text blocks
             system.append({"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}})
-        resp = _post_json(
-            self.name, self._API_URL,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {token}",
-                "anthropic-version": "2023-06-01",
-                "anthropic-beta": "oauth-2025-04-20",
-            },
-            json={
-                "model": model,
-                "max_tokens": _DEFAULT_MAX_TOKENS,
-                "system": system,
-                "messages": msg_list,
-            },
-            timeout=self.timeout,
-        )
-        if not resp.ok:
-            raise RuntimeError(
-                f"{self.name} request failed ({resp.status_code}): {resp.text[:300]}"
+
+        def send(history: list[dict]) -> tuple[str, bool]:
+            resp = _post_json(
+                self.name, self._API_URL,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {token}",
+                    "anthropic-version": "2023-06-01",
+                    "anthropic-beta": "oauth-2025-04-20",
+                },
+                json={
+                    "model": model,
+                    "max_tokens": _DEFAULT_MAX_TOKENS,
+                    "system": system,
+                    "messages": history,
+                },
+                timeout=self.timeout,
             )
-        data = resp.json()
-        _log_usage(self.name, data.get("usage"))
-        return _anthropic_text(self.name, data)
+            if not resp.ok:
+                raise RuntimeError(
+                    f"{self.name} request failed ({resp.status_code}): {resp.text[:300]}"
+                )
+            data = resp.json()
+            _log_usage(self.name, data.get("usage"))
+            return _anthropic_text(self.name, data), data.get("stop_reason") == "max_tokens"
+
+        return _continued(self.name, send, msg_list)
 
 
 class ChatGPTConsumerClient(_ConsumerLLMBase):

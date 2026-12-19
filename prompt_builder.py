@@ -400,7 +400,15 @@ _TEST_SCOPE_NOTE = {
 _CODE_OUTPUT_FORMAT = """\
 OUTPUT FORMAT – use these exact forms for every affected file:
 
-To create or modify a file:
+To change part of an existing file, one or more search/replace pairs:
+### EDIT: <relative/path/to/file.ext>
+<<<<<<< SEARCH
+<existing lines, copied verbatim>
+=======
+<replacement lines>
+>>>>>>> REPLACE
+
+To create a file, or to rewrite one when most of it changes:
 ### FILE: <relative/path/to/file.ext>
 ```<language>
 <complete file content>
@@ -409,16 +417,26 @@ To create or modify a file:
 To physically remove a file, emit one standalone line with no code fence or body:
 ### DELETE: <relative/path/to/file.ext>
 
-- One FILE block or DELETE directive per path; never both. Paths stay inside the repository.
-- FILE bodies must be complete — no placeholders like "// rest unchanged".
+To keep the previous attempt's change to a path exactly as it is now (retries only):
+### KEEP: <relative/path/to/file.ext>
+
+- One FILE, EDIT, DELETE or KEEP per path. Paths stay inside the repository.
+- Prefer EDIT for an existing file whose body is quoted under Existing Repository State. Each
+  SEARCH copies whole lines verbatim (indentation included) from that quote, as few as possible
+  yet matching exactly one place; pairs apply in order, each to the result of the one before.
+  Never let a SEARCH span "… (truncated)" or an elided "{ … }"; never EDIT a migration or a file
+  whose body is omitted.
+- FILE bodies must be complete — no placeholders like "// rest unchanged". Use FILE only for a
+  new file or when most of an existing file changes.
 - DELETE removes the file before tests; an empty FILE body does not delete it.
 - Delete only files whose removal the issue/plan requires. Never delete migrations,
   directories, symlinks or .git metadata.
-- Every response is the COMPLETE change relative to the original repository, NOT a patch
-  against the previous attempt. Re-emit all still-required FILE blocks and DELETE directives,
-  even when only one test needs correction. Omitted paths are reverted to the original state.
-  Minimal code changes do not mean a partial response; unchanged files within this feature
-  still need their complete bodies. Before answering, check the plan and previous change set."""
+- Every response is the COMPLETE change: name every path the feature changes on every attempt,
+  even when only one test needs correction. A path of the previous change set you omit is
+  reverted to the original state. Existing Repository State shows the workspace as it is now,
+  INCLUDING the previous attempt's changes: FILE replaces it, EDIT applies to it. KEEP a previous
+  change that is already right; EDIT or FILE only what needs correcting; retain required DELETE
+  directives. Before answering, check the plan and previous change set."""
 
 _EXISTING_TEST_RULE = """
 - An existing test may only be changed in the assertions the issue makes wrong; never remove
@@ -440,13 +458,13 @@ _CODE_REPOSITORY_RULE = {
     "backend": """\
 - Respect "Existing Repository State" above: it lists what the repository ALREADY has.
   Never write a create-table migration for a table listed there — add a separate
-  ALTER-style migration instead. Do not emit unrelated original files; re-emit files already
-  changed by this feature on every retry. Reuse existing models, controllers, resources and
+  ALTER-style migration instead. Do not emit unrelated original files; keep or re-emit files
+  already changed by this feature on every retry. Reuse existing models, controllers, resources and
   routes rather than creating a second copy under a different path.""",
     "frontend": """\
 - Respect "Existing Repository State" above: it is the current workspace, INCLUDING the
   previous attempt's changes, not a new baseline. Do not emit unrelated original files;
-  re-emit files already changed by this feature on every retry. Reuse existing components
+  keep or re-emit files already changed by this feature on every retry. Reuse existing components
   and routes rather than creating a second copy under a different path.""",
 }
 _CODE_REPOSITORY_RULE["fullstack"] = _CODE_REPOSITORY_RULE["backend"]
@@ -1265,7 +1283,7 @@ GitLab Issue #{issue_id}: {subject}
         "instructions": f"""
 ## Instructions
 Implement the approved plan above:
-- Produce every code and test file the plan lists using FILE blocks, and every physical
+- Produce every code and test file the plan lists using FILE or EDIT blocks, and every physical
   removal using DELETE directives. A file outside TASK SCOPE stays out even when the plan lists it.
 - Files must be complete and immediately deployable.
 {_fp().code_test_fullstack if scope == "fullstack" else _CODE_TEST_INSTRUCTIONS[scope]}

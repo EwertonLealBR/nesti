@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-06T14:35:25Z",
+  "generated_at": "2026-12-19T01:29:30Z",
   "primevue": {
     "version": "5.0.1",
     "source_pattern": "https://primevue.dev/llms/components/{slug}.md",
@@ -2867,7 +2867,7 @@
           "test coverage"
         ],
         "path": "practices/react-mantine/tdd.md",
-        "chars": 12285,
+        "chars": 12350,
         "replaces": "tdd"
       }
     ]
@@ -3801,7 +3801,7 @@
           "test coverage"
         ],
         "path": "practices/tdd.md",
-        "chars": 12050
+        "chars": 12115
       }
     ]
   }

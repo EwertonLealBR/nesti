@@ -21,9 +21,10 @@ Nesti writes implementation and tests in one response; the sandbox gates (PHPUni
 3. Write the minimal implementation that makes that test pass. No speculative features, no behaviour the issue does not name.
 4. On a gate failure (its output is fed back), first check the test's interaction, async timing and stub/API contract. Fix the implementation when it violates the criterion; fix invalid test setup when it does not exercise that criterion. Never weaken, skip or delete a valid assertion to get green.
 
-The retry prompt lists the previous attempt's change set. Re-emit every still-needed file,
-including unchanged component and E2E files when only a test needs repair: omitting a file
-deliberately reverts its change. Keep any required DELETE directives as well.
+The retry prompt lists the previous attempt's change set. Name every still-needed path:
+KEEP a change that is already right (unchanged component and E2E files when only a test
+needs repair), EDIT or FILE one that needs correcting; omitting a path deliberately reverts
+its change. Keep any required DELETE directives as well.
 
 Work in vertical slices inside the single response: one criterion → its test → its code, then the next criterion. Do not write a block of generic tests for imagined behaviour.
 

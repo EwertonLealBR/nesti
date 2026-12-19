@@ -186,6 +186,63 @@ class ProviderBoundaryTests(unittest.TestCase):
         self.assertIn("max_tokens", str(raised.exception))
         self.assertIn("thinking", str(raised.exception))
 
+    def test_claude_consumer_continues_a_reply_cut_off_at_max_tokens(self):
+        """max_tokens → one continuation from the last complete line; the cap bounds the requests."""
+        marked = [{"role": "user", "content": f"stable head{llm.CACHE_BREAK}latest failure"}]
+
+        def run(replies):
+            captured = []
+
+            def send(adapter, request, **kwargs):
+                captured.append(json.loads(request.body))
+                return _response(request, replies[min(len(captured), len(replies)) - 1])
+
+            with patch.object(llm._ConsumerLLMBase, "_credentials", return_value={"access_token": "t"}), \
+                    patch.object(llm, "_token_store"), \
+                    patch.object(llm, "configured_model", return_value="test-model"), \
+                    patch("requests.adapters.HTTPAdapter.send", autospec=True, side_effect=send), \
+                    self.assertLogs("llm_client", level="INFO") as logs:
+                text = llm.ClaudeConsumerClient().generate_code(_SYSTEM, "unused", marked)
+            return text, captured, [line for line in logs.output if "output limit" in line or "cut off" in line]
+
+        cut = {"content": [{"type": "text", "text": "### FILE: a.php\n```php\n<?php\n$x"}], "stop_reason": "max_tokens"}
+        done = {"content": [{"type": "text", "text": "$x = 1;\n```\n"}], "stop_reason": "end_turn"}
+        text, sent, lines = run([cut, done])
+        self.assertEqual(text, "### FILE: a.php\n```php\n<?php\n$x = 1;\n```\n")
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[1]["messages"][:1], sent[0]["messages"])
+        self.assertEqual(sent[1]["messages"][0]["content"][0]["cache_control"], {"type": "ephemeral"})
+        self.assertEqual(sent[1]["messages"][1:], [
+            {"role": "assistant", "content": "### FILE: a.php\n```php\n<?php\n"},
+            {"role": "user", "content": llm._CONTINUE_PROMPT},
+        ])
+        self.assertEqual(sent[1]["system"], sent[0]["system"])
+        self.assertEqual(len(lines), 1)
+        self.assertIn("continuation 1/2", lines[0])
+
+        text, sent, lines = run([cut])
+        self.assertEqual(len(sent), 1 + llm._MAX_CONTINUATIONS)
+        self.assertEqual(text, "### FILE: a.php\n```php\n<?php\n" * 3)
+        self.assertEqual(len(lines), llm._MAX_CONTINUATIONS + 1)
+        self.assertIn("WARNING", lines[-1])
+
+    def test_openai_compatible_length_finish_is_continued(self):
+        replies = iter([
+            {"choices": [{"message": {"content": "one\ntw"}, "finish_reason": "length"}]},
+            {"choices": [{"message": {"content": "two\n"}, "finish_reason": "stop"}]},
+        ])
+        captured = []
+
+        def send(adapter, request, **kwargs):
+            captured.append(json.loads(request.body))
+            return _response(request, next(replies))
+
+        with patch.dict(os.environ, {"DEEPSEEK_API_ENABLED": "true", "DEEPSEEK_API_KEY": "secret"}), \
+                patch("requests.adapters.HTTPAdapter.send", autospec=True, side_effect=send):
+            text = llm.DeepSeekLLMClient().generate_code(_SYSTEM, "unused", _MESSAGES)
+        self.assertEqual(text, "one\ntwo\n")
+        self.assertEqual(captured[1]["messages"][-2], {"role": "assistant", "content": "one\n"})
+
     def test_codex_cache_affinity_is_stable_across_calls(self):
         """One client sends one session-id, equal to prompt_cache_key, on every request."""
         captured = []

@@ -42,7 +42,7 @@ TasksView.spec.js: expected 2 rows, got 0.
 
 ## Instructions
 Implement the approved plan above:
-- Produce every code and test file the plan lists using FILE blocks, and every physical
+- Produce every code and test file the plan lists using FILE or EDIT blocks, and every physical
   removal using DELETE directives. A file outside TASK SCOPE stays out even when the plan lists it.
 - Files must be complete and immediately deployable.
 - Include a PHPUnit Feature or Unit test for every behaviour the plan changes.
@@ -54,6 +54,6 @@ Implement the approved plan above:
   or loosen its other assertions.
 - Respect "Existing Repository State" above: it lists what the repository ALREADY has.
   Never write a create-table migration for a table listed there — add a separate
-  ALTER-style migration instead. Do not emit unrelated original files; re-emit files already
-  changed by this feature on every retry. Reuse existing models, controllers, resources and
+  ALTER-style migration instead. Do not emit unrelated original files; keep or re-emit files
+  already changed by this feature on every retry. Reuse existing models, controllers, resources and
   routes rather than creating a second copy under a different path.

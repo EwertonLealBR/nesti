@@ -89,7 +89,15 @@ TASK SCOPE: frontend — the issue changes the user interface only.
 
 OUTPUT FORMAT – use these exact forms for every affected file:
 
-To create or modify a file:
+To change part of an existing file, one or more search/replace pairs:
+### EDIT: <relative/path/to/file.ext>
+<<<<<<< SEARCH
+<existing lines, copied verbatim>
+=======
+<replacement lines>
+>>>>>>> REPLACE
+
+To create a file, or to rewrite one when most of it changes:
 ### FILE: <relative/path/to/file.ext>
 ```<language>
 <complete file content>
@@ -98,13 +106,23 @@ To create or modify a file:
 To physically remove a file, emit one standalone line with no code fence or body:
 ### DELETE: <relative/path/to/file.ext>
 
-- One FILE block or DELETE directive per path; never both. Paths stay inside the repository.
-- FILE bodies must be complete — no placeholders like "// rest unchanged".
+To keep the previous attempt's change to a path exactly as it is now (retries only):
+### KEEP: <relative/path/to/file.ext>
+
+- One FILE, EDIT, DELETE or KEEP per path. Paths stay inside the repository.
+- Prefer EDIT for an existing file whose body is quoted under Existing Repository State. Each
+  SEARCH copies whole lines verbatim (indentation included) from that quote, as few as possible
+  yet matching exactly one place; pairs apply in order, each to the result of the one before.
+  Never let a SEARCH span "… (truncated)" or an elided "{ … }"; never EDIT a migration or a file
+  whose body is omitted.
+- FILE bodies must be complete — no placeholders like "// rest unchanged". Use FILE only for a
+  new file or when most of an existing file changes.
 - DELETE removes the file before tests; an empty FILE body does not delete it.
 - Delete only files whose removal the issue/plan requires. Never delete migrations,
   directories, symlinks or .git metadata.
-- Every response is the COMPLETE change relative to the original repository, NOT a patch
-  against the previous attempt. Re-emit all still-required FILE blocks and DELETE directives,
-  even when only one test needs correction. Omitted paths are reverted to the original state.
-  Minimal code changes do not mean a partial response; unchanged files within this feature
-  still need their complete bodies. Before answering, check the plan and previous change set.
+- Every response is the COMPLETE change: name every path the feature changes on every attempt,
+  even when only one test needs correction. A path of the previous change set you omit is
+  reverted to the original state. Existing Repository State shows the workspace as it is now,
+  INCLUDING the previous attempt's changes: FILE replaces it, EDIT applies to it. KEEP a previous
+  change that is already right; EDIT or FILE only what needs correcting; retain required DELETE
+  directives. Before answering, check the plan and previous change set.
