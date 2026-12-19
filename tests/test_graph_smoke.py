@@ -4558,6 +4558,106 @@ finally:
     task_engine.tool_issue_swap_poll_heartbeat = _real_swap
     task_engine.telegram_notify = _real_notify
 
+# ═════ Stale-lock recovery (run claims in Redis) ═════
+print("\n── Stale-lock recovery ──")
+import run_claims  # noqa: E402
+import graph.tools as _claim_tools  # noqa: E402
+
+
+class _ClaimRedis(dict):
+    def set(self, key, value):
+        self[key] = value
+
+    def delete(self, key):
+        return self.pop(key, None) is not None
+
+    def scan_iter(self, match):
+        return [key for key in list(self) if key.startswith(match.rstrip("*"))]
+
+
+class _LockClient:
+    in_progress_label = "nesti::in-progress"
+
+    def __init__(self, locked):
+        self.locked, self.writes = set(locked), []
+
+    def get_issue(self, iid):
+        return {"id": iid, "labels": ["nesti"] + ([self.in_progress_label] if iid in self.locked else [])}
+
+    def reopen_issue(self, iid, note=""):
+        self.writes.append((iid, note))
+        self.locked.discard(iid)
+        return True
+
+
+_real_redis, _real_claim_client = run_claims._redis, _claim_tools.forge.issue_client
+_claim_db = _ClaimRedis()
+run_claims._redis = _claim_db
+try:
+    _lock_client = _LockClient(locked={80, 81})
+    _claim_tools.forge.issue_client = lambda: _lock_client
+    run_claims.record(80, "dead-host-abc", "r1")   # our lock, orphaned by a restart
+    run_claims.record(82, "dead-host-abc", "r2")   # claim whose lock is already gone
+    # 81 is locked without a claim: an MCP client's lock.
+    _slot["value"] = json.dumps({"instance": "live-host", "t": _clock[0]})
+    _r = task_engine.TaskEngine(poll_interval=60)
+    task_engine.tool_issue_swap_poll_heartbeat = _swap
+    with patch.object(task_engine, "tool_issue_list_pending", lambda: {"success": True, "result": []}), \
+            patch.object(task_engine, "telegram_notify", lambda message: None), \
+            patch("task_engine.logger") as _rlog:
+        _poll(_r, 10)
+        check(_lock_client.writes == [] and run_claims.get(80) is not None,
+              "another live instance in the heartbeat: no lock is released")
+        _poll(_r, 60)
+    _recovered_lines = [c.args for c in _rlog.info.call_args_list if str(c.args[0]).startswith("RECOVERED:")]
+    check(_lock_client.writes == [(80, _claim_tools.RESTART_NOTE)] and 80 not in _lock_client.locked
+          and "NESTI_FAILED_RUN" not in _claim_tools.RESTART_NOTE and run_claims.get(80) is None,
+          "an orphaned claim on a locked issue is released with the restart note, no failed-run marker")
+    check(len(_recovered_lines) == 1 and _recovered_lines[0][2] == 80 and _recovered_lines[0][3] == "dead-host-abc",
+          "exactly one RECOVERED line per released issue")
+    check(81 in _lock_client.locked and all(iid != 81 for iid, _ in _lock_client.writes),
+          "an in-progress issue without a claim (MCP lock) is untouched")
+    check(run_claims.get(82) is None and all(iid != 82 for iid, _ in _lock_client.writes),
+          "a claim whose issue is no longer locked is deleted without a forge write")
+    with patch.object(task_engine, "tool_issue_list_pending", lambda: {"success": True, "result": []}), \
+            patch.object(task_engine, "tool_issue_recover_claims",
+                         lambda: (_ for _ in ()).throw(AssertionError("recovered twice"))):
+        _poll(_r, 60)
+    check(True, "recovery runs once per process")
+
+    _lock_client = _LockClient(locked=set())
+    _claim_tools.forge.issue_client = lambda: _lock_client
+    _seen: dict = {}
+    _real_record = nodes.tool_issue_record_claim
+
+    def _spy_record(issue_id, instance, run_id):
+        result = _real_record(issue_id, instance, run_id)
+        _seen[issue_id] = run_claims.get(issue_id)
+        return result
+
+    nodes.tool_issue_record_claim = _spy_record
+    try:
+        f = run(130, docker_outcomes=[True], code_responses=[GOOD_CODE])
+        check(f["mr_url"] and _seen.get(130) is not None and run_claims.get(130) is None,
+              "the PR path records the claim after the lock and node_cleanup deletes it")
+        f = run(131, docker_outcomes=[False], code_responses=[GOOD_CODE])
+        check(not f["mr_url"] and _seen.get(131) is not None and run_claims.get(131) is None,
+              "a failure path deletes the claim in node_cleanup")
+        _lock_client.locked.add(132)
+        run(132, docker_outcomes=[False], code_responses=[GOOD_CODE])
+        check(run_claims.get(132) is not None,
+              "a claim is kept while the issue still carries the lock, for the next start to release")
+    finally:
+        nodes.tool_issue_record_claim = _real_record
+
+    run_claims._redis = False
+    _off = _claim_tools.tool_issue_recover_claims()
+    check(not _off["success"] and "Redis" in _off["error"], "without Redis recovery reports failure, never raises")
+finally:
+    run_claims._redis = _real_redis
+    _claim_tools.forge.issue_client = _real_claim_client
+    task_engine.tool_issue_swap_poll_heartbeat = _real_swap
+
 _hb = gic.GitLabIssuesClient()
 _hb.session = MagicMock()
 _hb.session.get.return_value.status_code = 404

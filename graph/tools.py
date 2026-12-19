@@ -59,6 +59,7 @@ import issue_domain
 from layer_output import condense
 import project_layout
 import frontend_preset
+import run_claims
 from skill_catalog import catalog_status, select_skills
 from skill_loader import load_skills
 import stats
@@ -413,6 +414,80 @@ def tool_issue_swap_poll_heartbeat(value: str) -> dict:
         return _ok({"previous": forge.issue_client().swap_poll_heartbeat(value)})
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning("tool_issue_swap_poll_heartbeat() failed: %s", exc)
+        return _err(exc)
+
+
+RESTART_NOTE = "Nesti was restarted while working on this issue; it is back in the queue."
+
+
+def tool_issue_record_claim(issue_id: int, instance: str, run_id: str) -> dict:
+    """
+    Record the orchestrator's own lock on *issue_id* (run_claims).  Graph-internal.
+
+    result: {"recorded": True}; success False without Redis.
+    """
+    if run_claims.record(issue_id, instance, run_id):
+        return _ok({"recorded": True})
+    return _err(f"run claim for issue #{issue_id} not recorded (Redis unavailable)")
+
+
+def tool_issue_release_claim(issue_id: int) -> dict:
+    """
+    Delete the run claim on *issue_id* once the issue no longer carries the lock.  Graph-internal.
+
+    result: {"released": bool, "reason": str}. No claim → no forge call. A still-locked
+    issue keeps its claim, so a lock the run failed to drop is recovered at the next start.
+    """
+    try:
+        if run_claims.get(issue_id) is None:
+            return _ok({"released": False, "reason": "no claim"})
+        client = forge.issue_client()
+        if client.in_progress_label in (client.get_issue(issue_id).get("labels") or []):
+            return _ok({"released": False, "reason": "the issue is still locked"})
+        if not run_claims.delete(issue_id):
+            return _err(f"run claim for issue #{issue_id} not deleted")
+        return _ok({"released": True, "reason": "lock gone"})
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning("tool_issue_release_claim(%s) failed: %s", issue_id, exc)
+        return _err(exc)
+
+
+def tool_issue_recover_claims() -> dict:
+    """
+    Return every issue the orchestrator locked and never finished to the pending pool.  Graph-internal.
+
+    For each recorded claim: a still-locked issue is unlocked with RESTART_NOTE (the
+    verified reopen; no failed-run marker) and its claim deleted; an unlocked issue's
+    claim is deleted without a forge write; a failed unlock keeps the claim.
+    Locks without a claim (MCP clients) are never touched.
+    result: {"released": [{issue_id, instance, t}], "dropped": [int], "errors": [str]}.
+    """
+    try:
+        recorded = run_claims.claims()
+        if recorded is None:
+            return _err("run claims unavailable (Redis unavailable)")
+        released: list[dict] = []
+        dropped: list[int] = []
+        errors: list[str] = []
+        client = forge.issue_client() if recorded else None
+        for issue_id, claim in sorted(recorded.items()):
+            try:
+                locked = client.in_progress_label in (client.get_issue(issue_id).get("labels") or [])
+                if locked and not client.reopen_issue(issue_id, note=RESTART_NOTE):
+                    errors.append(f"#{issue_id}: the lock could not be released")
+                    continue
+            except Exception as exc:  # pylint: disable=broad-except
+                errors.append(f"#{issue_id}: {exc}")
+                continue
+            run_claims.delete(issue_id)
+            if locked:
+                released.append({"issue_id": issue_id, "instance": claim.get("instance", "unknown"),
+                                 "t": claim.get("t")})
+            else:
+                dropped.append(issue_id)
+        return _ok({"released": released, "dropped": dropped, "errors": errors})
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning("tool_issue_recover_claims() failed: %s", exc)
         return _err(exc)
 
 

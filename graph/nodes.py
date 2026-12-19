@@ -83,6 +83,7 @@ from graph.tools import (
     tool_memory_forget_episodes,
     tool_issue_domain_answer, tool_issue_ask_domain, tool_app_facts, tool_plugin_skills, tool_plugin_pr_ready,
     tool_issue_scaffold_answer, tool_issue_ask_scaffold, tool_issue_pause_with_note,
+    tool_issue_record_claim, tool_issue_release_claim,
     _STACK_SCAN_PRUNE, _composer_requires,
 )
 import auth_profile as auth_profiles
@@ -1003,6 +1004,10 @@ def node_setup(state: IssueState) -> dict:
         logger.warning("%s – leaving it untouched.", reason)
         logger.debug("← node_setup (claim refused)")
         return {"failure_reason": reason}
+    # Our own lock, so a restart can release it if this run never finishes (MCP locks get none).
+    claim = tool_issue_record_claim(issue_id, state.get("instance", ""), state.get("run_id", ""))
+    if not claim["success"]:
+        logger.warning("Issue #%s: %s – a restart mid-run would leave it locked.", issue_id, claim["error"])
 
     workspace = tempfile.mkdtemp(prefix=f"ai-dev-{issue_id}-")
     repo_path = os.path.join(workspace, "repo")
@@ -2165,10 +2170,14 @@ def node_failure(state: IssueState) -> dict:
 
 
 def node_cleanup(state: IssueState) -> dict:
-    """Remove the tempdir workspace. Always runs (success or failure)."""
+    """Remove the tempdir workspace and the run claim once the lock is gone. Always runs (success or failure)."""
     logger.debug("→ node_cleanup")
     if state.get("workspace") and os.path.exists(state["workspace"]):
         shutil.rmtree(state["workspace"], ignore_errors=True)
         logger.info("Workspace %s removed.", state["workspace"])
+    if state.get("issue_id") is not None:
+        released = tool_issue_release_claim(state["issue_id"])
+        if not released["success"]:
+            logger.debug("Run claim of issue #%s kept: %s", state["issue_id"], released["error"])
     logger.debug("← node_cleanup")
     return {}

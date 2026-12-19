@@ -29,6 +29,9 @@ TaskEngine only:
      reopen, so a crash never undoes a hold).
   4. In loop mode, swaps the project's poll heartbeat (a GitLab CI/CD or GitHub
      Actions variable) first and alerts when another instance polls the same project.
+  5. In loop mode, once per process, on the first poll that sees no other live
+     instance: returns every issue an earlier orchestrator locked and never
+     finished (its run claim outlived it) to the pending pool.
 
 main.py constructs TaskEngine(poll_interval=…) and calls run_once().
 """
@@ -47,6 +50,8 @@ from graph.tools import (
     tool_issue_list_pending,
     tool_issue_set_status,
     tool_issue_reconcile_questions,
+    tool_issue_recover_claims,
+    tool_issue_release_claim,
     tool_issue_swap_poll_heartbeat,
 )
 import forge
@@ -66,9 +71,13 @@ class TaskEngine:
         self._foreign_polls = 0
         self._heartbeat_failing = False
         self._self_replies_seen: set[tuple[int, int]] = set()
+        self._claims_recovered = False
 
-    def _check_other_pollers(self) -> None:
-        """Swap the project's poll heartbeat; warn once per streak of another live poller."""
+    def _check_other_pollers(self) -> str:
+        """Swap the project's poll heartbeat; warn once per streak of another live poller.
+
+        Returns the other live instance's id with its age as "<id> polled <n>s ago", "" when none.
+        """
         now = time.time()
         swapped = tool_issue_swap_poll_heartbeat(json.dumps({"instance": self._instance, "t": now}))
         if not swapped["success"]:
@@ -78,18 +87,15 @@ class TaskEngine:
                     "detected: %s", swapped["error"],
                 )
             self._heartbeat_failing = True
-            return
+            return ""
         self._heartbeat_failing = False
         try:
             previous = json.loads(swapped["result"]["previous"] or "null")
             other, seen = previous["instance"], float(previous["t"])
         except (TypeError, ValueError, KeyError):
             other, seen = self._instance, 0.0
-        self._foreign_polls = (
-            self._foreign_polls + 1
-            if other != self._instance and now - seen < self.poll_interval
-            else 0
-        )
+        live = other != self._instance and now - seen < self.poll_interval
+        self._foreign_polls = self._foreign_polls + 1 if live else 0
         if self._foreign_polls == _FOREIGN_POLLS_TO_WARN:
             message = (
                 f"Multiple Nesti instances are running for the same project "
@@ -98,6 +104,27 @@ class TaskEngine:
             )
             logger.warning(message)
             telegram_notify(f"⚠️ {html.escape(message)}")
+        return f"{other} polled {now - seen:.0f}s ago" if live else ""
+
+    def _recover_claims(self) -> None:
+        """Release the locks an earlier orchestrator took and never finished; once per process."""
+        # Attempted once: without Redis run_claims stays disabled for the process anyway.
+        self._claims_recovered = True
+        recovered = tool_issue_recover_claims()
+        if not recovered["success"]:
+            logger.warning("Stale-lock recovery skipped: %s", recovered["error"])
+            return
+        result = recovered["result"]
+        now = time.time()
+        for entry in result["released"]:
+            try:
+                age = f"{(now - float(entry['t'])) / 60:.0f} min ago"
+            except (TypeError, ValueError):
+                age = "at an unknown time"
+            logger.info("RECOVERED: %s issue #%s · lock released, back in the queue · claimed by %s %s",
+                        forge.term("forge"), entry["issue_id"], entry["instance"], age)
+        for error in result["errors"]:
+            logger.warning("Stale-lock recovery: %s", error)
 
     def run_once(self) -> bool:
         """
@@ -106,7 +133,13 @@ class TaskEngine:
         Returns True if a Merge Request was successfully opened, False otherwise.
         """
         if self.poll_interval:
-            self._check_other_pollers()
+            other = self._check_other_pollers()
+            # One orchestrator per project is the supported setup: a claim is stale once no other instance polls.
+            if not self._claims_recovered:
+                if other:
+                    logger.info("Stale-lock recovery skipped: another live instance %s.", other)
+                else:
+                    self._recover_claims()
         questions = tool_issue_reconcile_questions()
         if not questions["success"]:
             logger.error("Issue question reconciliation failed: %s", questions["error"])
@@ -190,6 +223,7 @@ class TaskEngine:
             "past_solutions":    0,
             "recalled_failures": 0,
             "run_id":            secrets.token_hex(6),
+            "instance":          self._instance,
             "mr_url":         "",
             "failure_reason": "",
             "error":          "",
@@ -223,6 +257,7 @@ class TaskEngine:
                 f"<code>{type(exc).__name__}: {exc}</code>"
             )
             tool_issue_set_status(issue_id, "new", note=f"Nesti developer crashed: {exc}")
+            tool_issue_release_claim(issue_id)  # node_cleanup never ran
             return False
         finally:
             stats.end()

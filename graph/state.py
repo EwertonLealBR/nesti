@@ -132,6 +132,7 @@ class IssueState(TypedDict, total=False):
     past_solutions: int                # similar merged issues injected at plan time
     recalled_failures: int             # older failed attempts injected at code time
     run_id: str                        # random per graph run; scopes episodic memory to this run
+    instance: str                      # TaskEngine instance id, recorded with the run claim (run_claims)
 
     # ── Terminal flags ─────────────────────────────────────────────────────
     mr_url: str                        # set when MR is opened

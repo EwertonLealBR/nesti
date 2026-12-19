@@ -38,6 +38,7 @@ auth_profile.py              backend authentication profile: deterministic scan 
                              planner calls via the passed client for the SPA sign-in contract; non-standard profiles
                              → state/auth_profile.json; spa_config / prompt_block / summary
 conversation_store.py        Redis per-issue history (ai-dev:issue:{id}:messages)
+run_claims.py                the orchestrator's own issue locks (nesti:claim:{host/project}:{id}); no in-memory fallback
 docker_runner.py             PHP sandbox (+ postgres:15 sidecar when phpunit.xml declares pgsql),
                              OpenAPI export, bootstrap, Boost application facts, FILE-block writer
 frontend_runner.py           Vitest + Playwright sandboxes
@@ -393,6 +394,8 @@ test_live_laravel.py         opt-in real-container proof (Docker + network)
 | `graph/nodes.py` | `graph/tools.py` | `tool_issue_pause_with_note(issue_id, note)` → `{"success", "result": {issue_id, status: "paused"}}`: `post_note` read back, then `pause_issue` verified; for refusals that are not questions (unsupported project, frontend-only issue without a usable SPA) |
 | `main.py`, `graph/nodes.py` | `project_layout.py` | `app_mode()` → `"api"` \| `"spa"` (`"spa"` when unset/empty), raises `ValueError` otherwise; `clone_layout()` / `ensure_layout()` raise `UnsupportedProjectError(reason, layout)` for a Laravel app that renders its own frontend, other `LayoutError`s unchanged |
 | `task_engine.py` | `graph/tools.py` | `tool_issue_reconcile_questions()` (domain and scaffold questions) before `tool_issue_list_pending()`; failure logged, never aborts the poll |
+| `task_engine.py` | `graph/tools.py` | loop mode, once per process, on the first poll whose heartbeat shows no other live instance: `tool_issue_recover_claims()` → `{"success", "result": {released: [{issue_id, instance, t}], dropped, errors}}`, one `RECOVERED:` line per released issue; `success=False` without Redis (warning, polling continues); single runs never recover |
+| `graph/nodes.py` | `graph/tools.py` | `tool_issue_record_claim(issue_id, instance, run_id)` after node_setup's verified lock (failure = warning); `tool_issue_release_claim(issue_id)` in node_cleanup and the crash handler deletes the claim only once the issue no longer carries the lock (no claim → no forge call); MCP locks never get a claim and are never released |
 | `graph/tools.py` | `skill_catalog.py` | `select_skills()` never raises, returns `list[Skill]` |
 | `mcp_server/tools/*.py` | `graph/tools.py` | pass-through `{"success": bool, ...}` — no reshaping |
 | `mcp_server/tools/skills.py` | `skill_loader.py` / `skill_catalog.py` | returns JSON-serialisable dicts (never `Skill` dataclasses) |
