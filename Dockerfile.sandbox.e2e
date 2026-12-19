@@ -45,4 +45,6 @@ RUN git config --global --add safe.directory '*'
 # pin slips through it fetches the matching build instead of failing the whole
 # E2E layer on an infrastructure mismatch the model cannot fix by rewriting
 # its code.  Only chromium is fetched — the suite runs headless Chromium.
+# FrontendRunner mounts the named volume nesti-playwright-browsers at
+# /ms-playwright, so a fetched build is downloaded once, not on every run.
 CMD ["bash","-lc","set -e; if [ -f package-lock.json ]; then npm ci || npm install; else npm install; fi; npx playwright install chromium; npm run build; npx playwright test --reporter=list"]

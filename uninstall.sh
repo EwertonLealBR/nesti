@@ -243,6 +243,10 @@ if [ "$ASK_VOLUMES" -eq 1 ]; then
         VOLUMES+=$(docker volume ls -q --filter "label=com.docker.compose.project=$project" \
             --filter "label=com.docker.compose.volume=$key")$'\n'
     done <<<"$VOLUME_KEYS"
+    # Created by FrontendRunner at run time, not by Compose, so it carries no Compose labels.
+    if docker volume inspect nesti-playwright-browsers >/dev/null 2>&1; then
+        VOLUMES+=$'nesti-playwright-browsers\n'
+    fi
     VOLUMES=$(printf '%s' "$VOLUMES" | sed '/^$/d')
     if [ -z "$VOLUMES" ]; then
         echo "No Nesti volumes found."
@@ -254,6 +258,7 @@ if [ "$ASK_VOLUMES" -eq 1 ]; then
         echo "usage statistics, the solution cache and provider logins (OAuth tokens, provider priority)."
         echo "The Qdrant volume holds the documentation index; the next install rebuilds it."
         echo "The Antigravity volume holds the agy CLI and its Google sign-in."
+        echo "The Playwright volume caches downloaded browsers; the next E2E run refills it."
         if yes_no "Delete these volumes?"; then
             deleted=0 failed=0
             for volume in $VOLUMES; do

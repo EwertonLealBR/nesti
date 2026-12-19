@@ -85,6 +85,10 @@ case "$1" in
                 [ "label=com.docker.compose.project=${spec%%/*}" = "$5" ] \\
                     && [ "label=com.docker.compose.volume=${spec#*/}" = "$7" ] && echo "${pair#*=}"
             done
+        fi
+        # DOCKER_NAMED_VOLUMES: volumes created outside Compose; `inspect` fails for any other name.
+        if [ "$2" = inspect ]; then
+            case " $DOCKER_NAMED_VOLUMES " in *" $3 "*) ;; *) exit 1 ;; esac
         fi ;;
 esac
 exit 0
@@ -108,10 +112,10 @@ EXPECTED_IMAGES = sorted(["nesti-orchestrator:latest", "nesti-mcp:latest", "nest
 FOREIGN_IMAGES = ("redis:8-alpine", "redis:7", "qdrant/qdrant:v1.19.1", "other-app:latest", "nesti-sandbox-node:latest",
                   "nesti-sandbox-e2e")
 EXPECTED_VOLUMES = sorted(["nesti_nesti_redis_data", "nesti_nesti_qdrant_data", "nesti_nesti_antigravity_data",
-                           "nesti-plugin-pr-reviewer_cache"])
+                           "nesti-plugin-pr-reviewer_cache", "nesti-playwright-browsers"])
 ENV = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "COMPOSE_PROJECT_NAME") and not k.startswith("DOCKER_")}
 ENV.update({"PATH": "%s:%s" % (FAKEBIN, ENV["PATH"]), "DOCKER_LOG": str(DOCKER_LOG), "STUB_DIR": str(STUBS),
-            "DOCKER_IMAGES": LOCAL_IMAGES, "DOCKER_RMI_FAIL": "",
+            "DOCKER_IMAGES": LOCAL_IMAGES, "DOCKER_RMI_FAIL": "", "DOCKER_NAMED_VOLUMES": "nesti-playwright-browsers",
             "DOCKER_VOLUMES": " ".join(["nesti/nesti_redis_data=nesti_nesti_redis_data",
                                         "nesti/nesti_qdrant_data=nesti_nesti_qdrant_data",
                                         "nesti/nesti_antigravity_data=nesti_nesti_antigravity_data",
@@ -186,7 +190,7 @@ check(code == 0 and removed(log, "volume rm") == EXPECTED_VOLUMES,
       "volume rm of exactly this project's and the plugin's volumes: %s" % removed(log, "volume rm"))
 check("issue history" in out and "OAuth tokens" in out and "documentation index" in out,
       "the volume question explains what the Redis and Qdrant volumes hold")
-check("Images:     7 deleted" in out and "Volumes:    4 deleted" in out, "summary counts the deletions")
+check("Images:     7 deleted" in out and "Volumes:    5 deleted" in out, "summary counts the deletions")
 
 # ---------------------------------------------------------------------------
 print("\n[5] A failing rmi does not stop the others")

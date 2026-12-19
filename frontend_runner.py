@@ -25,6 +25,13 @@ shorter blocking ``containers.run(remove=True)`` form:
     installs there, never into the host workspace, so host mount options
     (``noexec`` breaks esbuild's postinstall) and stale host packages cannot
     affect a run.
+  • Playwright runs mount the named volume ``nesti-playwright-browsers`` at the
+    image's browsers path.  Docker seeds a new volume with the image's baked
+    browsers, and a build ``playwright install`` downloads for a drifted pin is
+    reused by every later run instead of being fetched again.
+    ``PLAYWRIGHT_SKIP_BROWSER_GC=1`` keeps other pins' builds: every SPA links its
+    browsers from the same ``/app/node_modules`` path, so Playwright's
+    unused-browser sweep would otherwise delete them (the baked ones included).
 
 The command comes from each image's CMD, so the install/build/test recipe
 lives in exactly one place: the Dockerfile.
@@ -38,6 +45,10 @@ import docker
 import requests
 
 logger = logging.getLogger(__name__)
+
+# Persistent browser cache at the E2E image's PLAYWRIGHT_BROWSERS_PATH.
+PLAYWRIGHT_BROWSERS_VOLUME = "nesti-playwright-browsers"
+_BROWSERS_PATH = "/ms-playwright"
 
 
 class FrontendRunner:
@@ -81,16 +92,24 @@ class FrontendRunner:
             output  – Combined stdout + stderr from the container.
         """
         logger.info("Running Playwright in Docker sandbox (image: %s) …", self.e2e_image)
-        return self._run(self.e2e_image, workspace_path, "Playwright")
+        return self._run(self.e2e_image, workspace_path, "Playwright",
+                         {PLAYWRIGHT_BROWSERS_VOLUME: {"bind": _BROWSERS_PATH, "mode": "rw"}},
+                         {"PLAYWRIGHT_SKIP_BROWSER_GC": "1"})
 
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
 
-    def _run(self, image: str, workspace_path: str, layer: str) -> tuple[bool, str]:
-        """Run *image* against *workspace_path*; never raises. Returns ``(passed, output)``."""
+    def _run(self, image: str, workspace_path: str, layer: str,
+             extra_volumes: dict[str, dict[str, str]] | None = None,
+             environment: dict[str, str] | None = None) -> tuple[bool, str]:
+        """Run *image* against *workspace_path* (plus *extra_volumes*, *environment*); never raises.
+
+        Returns ``(passed, output)``.
+        """
         volumes = {
             os.path.abspath(workspace_path): {"bind": self.workdir, "mode": "rw"},
+            **(extra_volumes or {}),
         }
         name = f"nesti-fe-{secrets.token_hex(6)}"
         container = None
@@ -100,6 +119,7 @@ class FrontendRunner:
                 name=name,
                 # No command: each sandbox image's CMD owns its recipe.
                 volumes=volumes,
+                environment=environment,
                 working_dir=self.workdir,
                 mounts=[docker.types.Mount(f"{self.workdir}/node_modules", None, type="volume")],
                 remove=False,
@@ -135,7 +155,8 @@ class FrontendRunner:
             logger.error("Unexpected Docker error while running %s: %s", layer, exc)
             return False, str(exc)
         finally:
-            # By name: containers.run can raise after creating the container.
+            # By name: containers.run can raise after creating the container. v=True removes only
+            # anonymous volumes (node_modules); the named browser cache survives on purpose.
             try:
                 self.client.containers.get(name).remove(force=True, v=True)
             except Exception:  # pylint: disable=broad-except
